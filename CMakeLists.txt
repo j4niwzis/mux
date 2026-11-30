@@ -130,7 +130,7 @@ cme_declare_port(NAME chevron PROVIDES chevron
 cme_options(chevron "CHEVRON_TESTS OFF")
 cme_declare_port(NAME tern PROVIDES tern
   GITHUB_REPOSITORY j4niwzis/tern
-  GIT_TAG e7ddf7eba7e122efd2abfd74ed162837e2bbf6b9
+  GIT_TAG feac744814561239358e751f66c27bee5642fb67
   LICENSE AGPL-3.0-only
   TARGETS tern)
 cme_options(tern "TERN_TESTS OFF" "TERN_EXAMPLES OFF")
@@ -144,7 +144,7 @@ cme_declare_port(NAME cairn PROVIDES cairn
 cme_options(cairn "CAIRN_TESTS OFF" "CAIRN_BENCHMARKS OFF")
 cme_declare_port(NAME loom PROVIDES loom
   GITHUB_REPOSITORY j4niwzis/loom
-  GIT_TAG 7800170a81b355437ab6fa8147a1b001d90d951b
+  GIT_TAG 0d6ca97aa38e329cb2d7443ed7b792cd823990c7
   VERSION 0.1.1
   LICENSE AGPL-3.0-only
   TARGETS loom)

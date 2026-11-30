@@ -138,7 +138,7 @@ cme_options(tern "TERN_TESTS OFF" "TERN_EXAMPLES OFF")
 # sans-IO, which the IRC protocol's account runs on mux.net's stream.
 cme_declare_port(NAME cairn PROVIDES cairn
   GITHUB_REPOSITORY j4niwzis/cairn
-  GIT_TAG b759e2cde91f7d7846047a4f94acf9cdad9a1b20
+  GIT_TAG fae5d6a10fc054b54da34a5bc9c49b40fae1bc91
   LICENSE AGPL-3.0-only
   TARGETS cairn)
 cme_options(cairn "CAIRN_TESTS OFF" "CAIRN_BENCHMARKS OFF")

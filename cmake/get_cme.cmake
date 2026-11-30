@@ -17,14 +17,15 @@
 # remembered, and a pin that differs from it wins -- while -DCME_VERSION=
 # on the command line still stands until this file says something else.
 #
-# cmake-everywhere v0.2.74: the libraries installed once are taken by what
-# finds them -- an installed copy's record held to no lock, and Boost.PFR's
-# module an installed library imports built here for it.
+# cmake-everywhere v0.2.75: the libraries installed once are taken by what
+# finds them -- an installed copy's record held to no lock, Boost.PFR's
+# module an installed library imports built here for it, and libdatachannel
+# taken with libnice where its record says it was built so.
 # Its archive is pinned by digest along with its commit.
-set(CME_PINNED "v0.2.74")
-set(CME_PINNED_SHA256 "ee8934f68958a930c0fcbb7729c7b4738a03dd73f212a6faa402143282dc4200")
+set(CME_PINNED "v0.2.75")
+set(CME_PINNED_SHA256 "f1923f701ec5d53a4b343788b6e7879a11aa4ecc776c0564b1bbacef8e93990b")
 set(CME_PINNED_URL
-  "https://github.com/j4niwzis/cmake-everywhere/releases/download/v0.2.74/cmake-everywhere-0.2.74.tar.gz")
+  "https://github.com/j4niwzis/cmake-everywhere/releases/download/v0.2.75/cmake-everywhere-0.2.75.tar.gz")
 if(NOT "${CME_PIN_APPLIED}" STREQUAL "${CME_PINNED}")
   set(CME_VERSION "${CME_PINNED}" CACHE STRING
     "cmake-everywhere release" FORCE)

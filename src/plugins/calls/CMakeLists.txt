@@ -11,7 +11,8 @@ if(MUX_CALLS AND CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
   set(media media_web.cc)
 elseif(MUX_CALLS)
   # cme owns the library recipes, host generators and ICE backend patches.
-  # This feature builds a known libnice backend with TURN TCP/TLS support.
+  # With libnice (TURN over TCP and TLS): built here with cme's patches, or
+  # a copy installed whose record says it was built so.
   cme_features(libdatachannel nice)
   mux_find_package(LibDataChannel REQUIRED)
   set(media relay.cc media.cc)

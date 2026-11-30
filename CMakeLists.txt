@@ -332,21 +332,21 @@ target_link_libraries(mux_vault PUBLIC knot splice OpenSSL::Crypto)
 # skiff and skiff-widgets say the rest of what they are in their own trees.
 # Debug-only sharing remains guarded in skiff. Both configurations need the
 # editor menu facts, elapsed-time animation, and held-page binding fixes.
-set(mux_skiff_pin 0d89844d1d20fa9f5aebff0906ee605a78ec6549)
+set(mux_skiff_pin f558ef766c59a014feb56d1d6679abb2fdbeb874)
 cme_declare_port(NAME skiff PROVIDES skiff
   GITHUB_REPOSITORY j4niwzis/skiff
   GIT_TAG ${mux_skiff_pin}
   VERSION 0.1.0)
 cme_declare_port(NAME skiff-widgets PROVIDES skiff-widgets skiff_widgets
   GITHUB_REPOSITORY j4niwzis/skiff-widgets
-  GIT_TAG dac8d83075919326fb823a18d89aa14d41709617
+  GIT_TAG 8c73aa2a7e163def4cfc30f4e0f79dd7cec7aba6
   VERSION 0.1.0)
 # skiff-framework: the window (skiff.platform.window) -- SDL3 makes it and
 # brings its input, Skia draws skiff's scene into it -- as any program of
 # skiff's has it; only that, not skiff.app (the page).
 cme_declare_port(NAME skiff-framework PROVIDES skiff-framework skiff_framework
   GITHUB_REPOSITORY j4niwzis/skiff-framework
-  GIT_TAG 2b2e7aa3a10fea2b44e2f7ba9175c15c21ae1e3b
+  GIT_TAG 466bea8fad9867c0c9d7658579ae44b42938937d
   VERSION 0.1.0)
 # `mux --page`: the same program laid out and painted by an HTML engine
 # called directly (Blitz, through skiff.platform.page) -- for measuring it
@@ -439,7 +439,19 @@ foreach(name IN ITEMS core net http media logic ${mux_protocols})
 endforeach()
 
 if(MUX_UI)
-  mux_find_package(SDL3 REQUIRED)
+  # SDL's windowing systems, asked for here as skiff-framework asks for them
+  # when it makes the window -- on Linux X11 and Wayland, each a feature of
+  # cmake-everywhere's port, built here where the machine has none. SDL is
+  # first asked for here: built without them, skiff-framework's ask for more
+  # would stop the configure to run it again.
+  set(mux_sdl_features)
+  if(MUX_WINDOW)
+    cme_platform_features(mux_sdl_platform)
+    if(mux_sdl_platform STREQUAL "linux")
+      set(mux_sdl_features COMPONENTS x11 wayland)
+    endif()
+  endif()
+  mux_find_package(SDL3 REQUIRED ${mux_sdl_features})
   # Sound: voice messages are Opus in Ogg; audio files are that or Vorbis.
   # On a page, no x86 intrinsics: Emscripten says its processor is x86, and
   # opus built its SSE and AVX2 paths into mux.wasm, where they never run.

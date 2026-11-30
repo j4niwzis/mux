@@ -17,12 +17,13 @@
 # remembered, and a pin that differs from it wins -- while -DCME_VERSION=
 # on the command line still stands until this file says something else.
 #
-# cmake-everywhere v0.2.53: meson ports leave a machine-provided dependency to its own .pc.
+# cmake-everywhere v0.2.73: an installed copy's record is no port file the
+# lock holds -- the libraries installed once are taken by what finds them.
 # Its archive is pinned by digest along with its commit.
-set(CME_PINNED "v0.2.53")
-set(CME_PINNED_SHA256 "bbbbeb647136ecf338d146e45f7c34d366ca602e40d6eb7656ae5b4fbe43a633")
+set(CME_PINNED "v0.2.73")
+set(CME_PINNED_SHA256 "d29de68546479a0eef360be85fb8df991e63e4f009ec8a0d455788595826ce90")
 set(CME_PINNED_URL
-  "https://github.com/j4niwzis/cmake-everywhere/releases/download/v0.2.53/cmake-everywhere-0.2.53.tar.gz")
+  "https://github.com/j4niwzis/cmake-everywhere/releases/download/v0.2.73/cmake-everywhere-0.2.73.tar.gz")
 if(NOT "${CME_PIN_APPLIED}" STREQUAL "${CME_PINNED}")
   set(CME_VERSION "${CME_PINNED}" CACHE STRING
     "cmake-everywhere release" FORCE)

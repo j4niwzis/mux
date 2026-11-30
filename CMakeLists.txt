@@ -130,7 +130,7 @@ cme_declare_port(NAME chevron PROVIDES chevron
 cme_options(chevron "CHEVRON_TESTS OFF")
 cme_declare_port(NAME tern PROVIDES tern
   GITHUB_REPOSITORY j4niwzis/tern
-  GIT_TAG feac744814561239358e751f66c27bee5642fb67
+  GIT_TAG f6bf7e6db7c3031e4967b7f190733477f275b03e
   LICENSE AGPL-3.0-only
   TARGETS tern)
 cme_options(tern "TERN_TESTS OFF" "TERN_EXAMPLES OFF")
@@ -138,7 +138,7 @@ cme_options(tern "TERN_TESTS OFF" "TERN_EXAMPLES OFF")
 # sans-IO, which the IRC protocol's account runs on mux.net's stream.
 cme_declare_port(NAME cairn PROVIDES cairn
   GITHUB_REPOSITORY j4niwzis/cairn
-  GIT_TAG fee0b03c5c6083227a27c836f48830321e9e05d8
+  GIT_TAG 7bdd6ecb29329089b2f544d4832a93d4f3e14d76
   LICENSE AGPL-3.0-only
   TARGETS cairn)
 cme_options(cairn "CAIRN_TESTS OFF" "CAIRN_BENCHMARKS OFF")
@@ -191,7 +191,7 @@ mux_find_package(splice 0.4.3 REQUIRED)
 # for more of it finds it already built without that, and stops.
 cme_declare_port(NAME alef PROVIDES alef
   GITHUB_REPOSITORY j4niwzis/alef
-  GIT_TAG 5f5e1fe23b6bbd98628173b0a2d86fc521c7493a
+  GIT_TAG 0331a1ae794da2b50f0f976ca5131e1624d51f26
   # Alef's pipe overloads remain reachable across Clang/libstdc++ imports.
   VERSION 0.1.1
   LICENSE AGPL-3.0-only

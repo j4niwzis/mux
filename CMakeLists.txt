@@ -121,7 +121,7 @@ endforeach()
 # the same streaming reader, including iterative ignored-markup parsing.
 cme_declare_port(NAME chevron PROVIDES chevron
   GITHUB_REPOSITORY j4niwzis/chevron
-  GIT_TAG cddb967591423a7c697ccb599031e9bac89b5ccb
+  GIT_TAG 8fe6b2305f1904c1f542c8692b29f9725e7f4a2d
   # What the pin is: a copy installed on the machine from before it (0.1,
   # before spl::remapped and chevron.escape) is passed over.
   VERSION 0.2
@@ -130,7 +130,7 @@ cme_declare_port(NAME chevron PROVIDES chevron
 cme_options(chevron "CHEVRON_TESTS OFF")
 cme_declare_port(NAME tern PROVIDES tern
   GITHUB_REPOSITORY j4niwzis/tern
-  GIT_TAG f6bf7e6db7c3031e4967b7f190733477f275b03e
+  GIT_TAG 37848988a7683e65d28b649b2fc9db3cb354200a
   LICENSE AGPL-3.0-only
   TARGETS tern)
 cme_options(tern "TERN_TESTS OFF" "TERN_EXAMPLES OFF")
@@ -138,13 +138,13 @@ cme_options(tern "TERN_TESTS OFF" "TERN_EXAMPLES OFF")
 # sans-IO, which the IRC protocol's account runs on mux.net's stream.
 cme_declare_port(NAME cairn PROVIDES cairn
   GITHUB_REPOSITORY j4niwzis/cairn
-  GIT_TAG 7bdd6ecb29329089b2f544d4832a93d4f3e14d76
+  GIT_TAG b759e2cde91f7d7846047a4f94acf9cdad9a1b20
   LICENSE AGPL-3.0-only
   TARGETS cairn)
 cme_options(cairn "CAIRN_TESTS OFF" "CAIRN_BENCHMARKS OFF")
 cme_declare_port(NAME loom PROVIDES loom
   GITHUB_REPOSITORY j4niwzis/loom
-  GIT_TAG 0d6ca97aa38e329cb2d7443ed7b792cd823990c7
+  GIT_TAG 941704ff2551efe673b3326ea2ee71ed264dd624
   VERSION 0.1.1
   LICENSE AGPL-3.0-only
   TARGETS loom)
@@ -178,7 +178,7 @@ mux_find_package(OpenSSL REQUIRED)
 set(SPLICE_ERASE ${MUX_ERASE_HANDLERS} CACHE BOOL "spl::variant through tables outside a release build, as mux's handlers")
 cme_declare_port(NAME splice PROVIDES splice
   GITHUB_REPOSITORY j4niwzis/splice
-  GIT_TAG bd954488a8b49ce541135398c6318df7ca78984e
+  GIT_TAG e6c656ec5153e2be09ed8308b94fd82f7d8a7094
   # Failed variant/callable replacement must not retain a destroyed object.
   VERSION 0.4.3
   LICENSE GPL-3.0-only
@@ -191,7 +191,7 @@ mux_find_package(splice 0.4.3 REQUIRED)
 # for more of it finds it already built without that, and stops.
 cme_declare_port(NAME alef PROVIDES alef
   GITHUB_REPOSITORY j4niwzis/alef
-  GIT_TAG 0331a1ae794da2b50f0f976ca5131e1624d51f26
+  GIT_TAG 931e490378ededa455c8f2a85cf047aa4c968d0b
   # Alef's pipe overloads remain reachable across Clang/libstdc++ imports.
   VERSION 0.1.1
   LICENSE AGPL-3.0-only
@@ -205,7 +205,7 @@ mux_find_package(alef 0.1.1 COMPONENTS precis idna grapheme line bidi emoji REQU
 # loom.
 cme_declare_port(NAME knot PROVIDES knot
   GITHUB_REPOSITORY j4niwzis/knot
-  GIT_TAG 172f58916df044fcc4af3d2b1846971fbd9f0f0c
+  GIT_TAG 8dc96aa3051370ff3fe873d7b3dd5edf3ef0c411
   LICENSE AGPL-3.0-only)
 
 # Found by itself, and linked by itself: mux imports it (a message's HTML),

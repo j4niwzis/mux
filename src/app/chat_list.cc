@@ -27,6 +27,7 @@ import mux.app.services;
 import mux.app.kept;
 import mux.app.network;
 import mux.app.requests;
+import mux.app.workers;
 
 export namespace mux::app {
 
@@ -508,12 +509,15 @@ class chat_list_part {
       mux::room_event_filter events;
       std::pair<bool, std::chrono::sys_time<std::chrono::milliseconds>> at;
     };
-    auto order = chats | std::views::transform([&](const mux::conversation* one) {
-                   mux::room_event_filter events = this->events_of(kept, *one);
-                   const mux::message* last = mux::newest(*one, events);
-                   return sorted{one, std::move(events),
-                                 {one->invite.has_value(), last ? last->at : std::chrono::sys_time<std::chrono::milliseconds>{}}};
-                 }) | std::ranges::to<std::vector>();
+    // On every core: each chat's own, read from the model, written to its slot.
+    std::vector<sorted> order(chats.size());
+    s_->work->each(chats.size(), [&](std::size_t i) {
+      const mux::conversation* one = chats[i];
+      mux::room_event_filter events = this->events_of(kept, *one);
+      const mux::message* last = mux::newest(*one, events);
+      order[i] = sorted{one, std::move(events),
+                        {one->invite.has_value(), last ? last->at : std::chrono::sys_time<std::chrono::milliseconds>{}}};
+    });
     // Invites first, as Element lists them; then by their newest.
     std::ranges::sort(order, std::ranges::greater{}, &sorted::at);
     // The chat open -- or, where Alt+Up or Alt+Down went to a list of chats, that.

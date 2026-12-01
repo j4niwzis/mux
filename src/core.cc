@@ -1503,6 +1503,11 @@ class model {
   });
   }
   void on(const change::members_changed& one) {
+    // The same members and knocks as held -- a sync sends a room's again --
+    // nothing moved: the chat not touched, its rows not made again.
+    if (const conversation* held = this->chat_in(one.in);
+        held != nullptr && same_value(held->members, one.members) && same_value(held->knocking, one.knocking))
+      return;
     this->in_chat(one.in, [&](conversation& where) {
     // To the plugins' parts of the chat, that hear who is in it now, and
     // who was (one who left types no more, for one).
@@ -1535,14 +1540,20 @@ class model {
   // where it is past the position kept here -- or there is none -- the
   // position moves on to it. Never back: a receipt older than what was read
   // here.
+  // Whether a position read up to is past the one the chat keeps.
+  [[nodiscard]] static bool read_past(const conversation& kept, const std::string& event) {
+    const auto place = [&](const std::string& id) { return std::ranges::find(kept.timeline, id, &message::id); };
+    const auto theirs = place(event);
+    return !kept.read_up_to ||
+           (theirs != kept.timeline.end() && (place(*kept.read_up_to) != kept.timeline.end() && theirs > place(*kept.read_up_to)));
+  }
   void on(const change::read_marker& one) {
+    // Not past what is kept -- a receipt older, or the same again: the chat
+    // not touched (each moved its revision, the chat made again for nothing).
+    if (const conversation* held = this->chat_in(one.in); held != nullptr && !read_past(*held, one.event))
+      return;
     this->in_chat(one.in, [&](conversation& kept) {
-      const auto place = [&](const std::string& id) { return std::ranges::find(kept.timeline, id, &message::id); };
-      const auto theirs = place(one.event);
-      const bool past = !kept.read_up_to ||
-                        (theirs != kept.timeline.end() &&
-                         (place(*kept.read_up_to) != kept.timeline.end() && theirs > place(*kept.read_up_to)));
-      if (past)
+      if (read_past(kept, one.event))
         kept.read_up_to = one.event;
     });
   }

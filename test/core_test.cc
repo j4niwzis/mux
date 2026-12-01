@@ -350,6 +350,22 @@ TEST(Model, TheSameMembersAgainLeaveTheChatAlone) {
   EXPECT_GT(members_at(), first);
 }
 
+// The same reaction again, or a delivery state already held, leave the
+// chat alone; a reaction that is new goes on its message.
+TEST(Model, AReactionOrADeliveryAlreadyHeldLeavesTheChatAlone) {
+  model kept;
+  kept.apply(change::message_added{said("1", "hello")});
+  kept.apply(change::reaction_changed{.in = with_juliet, .id = "1", .key = "+1", .who = romeo.address, .added = true});
+  const auto at = [&] { return kept.find(with_juliet)->timeline_revision; };
+  const std::uint64_t reacted = at();
+  kept.apply(change::reaction_changed{.in = with_juliet, .id = "1", .key = "+1", .who = romeo.address, .added = true});
+  kept.apply(change::delivery_changed{.in = with_juliet, .id = "1", .now = kept.find(with_juliet)->timeline.front().delivery});
+  EXPECT_EQ(at(), reacted);
+  kept.apply(change::reaction_changed{.in = with_juliet, .id = "1", .key = "heart", .who = romeo.address, .added = true});
+  EXPECT_GT(at(), reacted);
+  EXPECT_TRUE(kept.find(with_juliet)->timeline.front().reactions.contains("heart"));
+}
+
 // A window of history opened away from the newest: what is live comes
 // only as the latest, until paging forward meets the newest.
 TEST(Model, AWindowAwayFromTheNewest) {

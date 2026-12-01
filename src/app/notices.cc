@@ -72,7 +72,19 @@ class notices_part {
   }
   // Compare saved preferences, rather than the selected account. Incoming
   // updates establish the baseline before this runs, so they are not echoed.
+  // Each frame it is asked: worked out again only where what it reads moved
+  // -- the settings at once; the chats (one come, one gone) once a second at
+  // most. Every chat of every account was looked up through its spaces at
+  // every frame, a slow board's frames longer for it with each room.
   void sync_choices() {
+    const auto kept_at = s_->kept->state.revision();
+    const auto chats_at = s_->model->chats().revision();
+    const auto now = std::chrono::steady_clock::now();
+    if (seeded_ && kept_at == synced_kept_ && (chats_at == synced_chats_ || now - synced_when_ < std::chrono::seconds(1)))
+      return;
+    synced_kept_ = kept_at;
+    synced_chats_ = chats_at;
+    synced_when_ = now;
     for (const auto& account : s_->kept->accounts().values()) {
       const auto by = kept_settings::id_of(account);
       sync_one(by, std::nullopt);
@@ -88,6 +100,10 @@ class notices_part {
 
 
  private:
+  // What sync_choices last worked from, and when.
+  decltype(std::declval<services&>().kept->state.revision()) synced_kept_{};
+  decltype(std::declval<services&>().model->chats().revision()) synced_chats_{};
+  std::chrono::steady_clock::time_point synced_when_{};
   struct preference_pair {
     mux::notification_choices own, effective;
     friend bool operator==(const preference_pair&, const preference_pair&) = default;

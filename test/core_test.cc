@@ -262,6 +262,33 @@ TEST(Model, ProfilesKeepDetailsAcrossBasicRefreshesAndReportSaveResults) {
   EXPECT_FALSE(kept.accounts().at(romeo).profiles.at(with_juliet.id).details.banner);
 }
 
+// A page of history asked for the chat as it was, come after a window was
+// put in its place: not taken -- its messages over the window's top, a gap
+// hidden under them, and its position over the window's own. One asked for
+// the window is.
+TEST(Model, APageAskedBeforeAWindowOpenedIsNotTakenIntoIt) {
+  model kept;
+  kept.apply(change::message_added{said("1", "hello")});
+  const std::uint64_t asked_before = kept.window_generation(with_juliet) + 1;
+  kept.apply(change::window_opened{with_juliet, std::string("back"), std::string("forward")});
+  kept.apply(change::message_added{said("a", "around the jump"), placement::in_window{}});
+  // The page asked before the window, come now.
+  kept.apply(change::message_added{said("old", "older, from before"), placement::at_start{asked_before}});
+  kept.apply(change::history_position{with_juliet, std::string("stale"), asked_before});
+  const conversation* one = kept.find(with_juliet);
+  ASSERT_NE(one, nullptr);
+  ASSERT_EQ(one->timeline.size(), 1u);
+  EXPECT_EQ(one->timeline[0].id, "a");
+  EXPECT_EQ(one->history_from, std::optional<std::string>("back"));
+  // A page asked for the window: taken.
+  const std::uint64_t asked_now = kept.window_generation(with_juliet) + 1;
+  kept.apply(change::message_added{said("z", "older than the window"), placement::at_start{asked_now}});
+  kept.apply(change::history_position{with_juliet, std::string("further"), asked_now});
+  one = kept.find(with_juliet);
+  ASSERT_EQ(one->timeline.size(), 2u);
+  EXPECT_EQ(one->history_from, std::optional<std::string>("further"));
+}
+
 // A window of history opened away from the newest: what is live comes
 // only as the latest, until paging forward meets the newest.
 TEST(Model, AWindowAwayFromTheNewest) {

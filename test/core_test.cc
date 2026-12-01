@@ -289,6 +289,21 @@ TEST(Model, APageAskedBeforeAWindowOpenedIsNotTakenIntoIt) {
   EXPECT_EQ(one->history_from, std::optional<std::string>("further"));
 }
 
+// Who is typing shows in the chat's head, on no message's row: the chat's
+// timeline_revision -- what the window of messages is made again by -- not
+// moved by it; a message come moves it.
+TEST(Model, TypingDoesNotMoveTheTimelinesRevisionAMessageDoes) {
+  model kept;
+  kept.apply(change::message_added{said("1", "hello")});
+  const auto at = [&] { return kept.find(with_juliet)->timeline_revision; };
+  const std::uint64_t before = at();
+  kept.apply(plugins::typing::typing_now{with_juliet, {with_juliet.id}});
+  kept.apply(plugins::typing::typing_now{with_juliet, {}});
+  EXPECT_EQ(at(), before);
+  kept.apply(change::message_added{said("2", "there")});
+  EXPECT_GT(at(), before);
+}
+
 // A window of history opened away from the newest: what is live comes
 // only as the latest, until paging forward meets the newest.
 TEST(Model, AWindowAwayFromTheNewest) {

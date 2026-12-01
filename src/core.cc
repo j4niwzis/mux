@@ -1326,6 +1326,16 @@ class model {
                                                    chat_found ? "" : " (no such chat)"));
   }
   void on(const change::delivery_changed& one) {
+    // Already so -- a message said sent again, or nothing here it is about:
+    // the chat not touched (each moved its revision, the chat made again).
+    if (const conversation* held = this->chat_in(one.in)) {
+      const auto newest_first = held->timeline | std::views::reverse;
+      const auto found = std::ranges::find(newest_first, one.id, &message::id);
+      const bool timeline_same = found == newest_first.end() || found->delivery == one.now;
+      const bool latest_same = !held->latest || held->latest->id != one.id || held->latest->delivery == one.now;
+      if (timeline_same && latest_same)
+        return;
+    }
     this->in_chat(one.in, [&](conversation& where) {
     if (message* kept = message_in(where, one.id)) {
       kept->delivery = one.now;

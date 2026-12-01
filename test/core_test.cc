@@ -336,6 +336,20 @@ TEST(Model, AReadPositionNotPastTheOneKeptLeavesTheChatAlone) {
   EXPECT_EQ(kept.find(with_juliet)->read_up_to, std::optional<std::string>("3"));
 }
 
+// A room's members sent again as they are leave the chat alone (its
+// members' revision not moved, its rows not made again); a change moves it.
+TEST(Model, TheSameMembersAgainLeaveTheChatAlone) {
+  model kept;
+  const std::vector<member> two{member{.id = romeo.address}, member{.id = with_juliet.id}};
+  kept.apply(change::members_changed{.in = with_juliet, .members = two});
+  const auto members_at = [&] { return kept.find(with_juliet)->members_revision; };
+  const std::uint64_t first = members_at();
+  kept.apply(change::members_changed{.in = with_juliet, .members = two});
+  EXPECT_EQ(members_at(), first);
+  kept.apply(change::members_changed{.in = with_juliet, .members = {member{.id = romeo.address}}});
+  EXPECT_GT(members_at(), first);
+}
+
 // A window of history opened away from the newest: what is live comes
 // only as the latest, until paging forward meets the newest.
 TEST(Model, AWindowAwayFromTheNewest) {

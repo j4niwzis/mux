@@ -237,7 +237,7 @@ TEST(Config, ClientAccountSpaceAndRoomStylesSurviveSaving) {
   scratch here;
   const std::vector<mux::config::account_t> accounts{{
     .own = mux::config::kept_t{matrix_account{.user_id = "@alice:example.org"}},
-    .shared = {.style = {.font = "Inter"}}}};
+    .shared = {.style = mux::config::style_settings{.font = "Inter"}}}};
   auto settings = mux::config::file_of(accounts);
   settings.style = mux::config::style_settings{.font = "Noto Sans", .monospace = "Fira Mono"};
   settings.room_events = std::vector<mux::config::room_events_choice>{

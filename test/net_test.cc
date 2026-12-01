@@ -58,7 +58,7 @@ TEST(Loop, InlineCompletionDoesNotWakeAFinishedTask) {
   loop running;
   bool completed = false;
   running.spawn([&] {
-    const auto [error] = running.await<>([](auto done) { done({}); });
+    const auto [error] = running.await<>([](auto done) { done(mux::net::error_code{}); });
     EXPECT_FALSE(error);
     completed = true;
   });

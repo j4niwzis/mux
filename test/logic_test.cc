@@ -15,6 +15,7 @@ import mux.logic.blurhash;
 import mux.logic.formatting;
 import mux.logic.reactions;
 import mux.plugin.typing.types;
+import mux.plugin.threads.model;
 
 #include "gtest/gtest-macros.h"
 
@@ -349,12 +350,14 @@ TEST(Messages, SelectionKeepsThreadOrderForTiedTimestamps) {
   message first, second;
   first.id = "z-first";
   second.id = "a-second";
-  chat.threads["root"] = {first, second};
+  // A thread's answers, held by the threads plugin's part of the chat.
+  auto& answers = std::get<plugins::threads::chat_part<message>>(chat.plugins).answers;
+  answers["root"] = {first, second};
   const std::vector<std::string> selected{second.id, first.id};
   const auto chosen = logic::selected_messages(chat, selected);
   ASSERT_EQ(chosen.size(), 2u);
-  EXPECT_EQ(chosen[0], &chat.threads.at("root")[0]);
-  EXPECT_EQ(chosen[1], &chat.threads.at("root")[1]);
+  EXPECT_EQ(chosen[0], &answers.at("root")[0]);
+  EXPECT_EQ(chosen[1], &answers.at("root")[1]);
 }
 
 TEST(Messages, ForwardUsesTheCurrentEditedBodyAndOriginalEventId) {

@@ -8,6 +8,7 @@ import mux.plugin.typing.model;
 import mux.plugin.typing.changes;
 import mux.plugin.pins.model;
 import mux.plugin.pins.changes;
+import mux.plugin.threads.model;
 import gtest;
 
 #include "gtest/gtest-macros.h"
@@ -201,12 +202,15 @@ TEST(Model, LocalMessagesKeepSendOrderAcrossReversedAcknowledgements) {
     model kept;
     auto recent = said("recent", "received");
     recent.at = std::chrono::sys_time<std::chrono::milliseconds>(std::chrono::minutes(37));
-    if (threaded) recent.thread = "root";
+    // A thread's answers: the threads plugin's part of a message says its
+    // root, and its part of the chat holds them by it.
+    if (threaded) std::get<plugins::threads::message_part>(recent.plugins).root = "root";
     kept.apply(change::message_added{recent});
     auto first = said("first", "first", true);
     first.at = recent.at - std::chrono::minutes(1);
     first.delivery = delivery::sending{};
-    first.thread = recent.thread;
+    std::get<plugins::threads::message_part>(first.plugins).root =
+        std::get<plugins::threads::message_part>(recent.plugins).root;
     auto second = first;
     second.id = "second";
     second.at -= std::chrono::seconds(1);
@@ -215,7 +219,8 @@ TEST(Model, LocalMessagesKeepSendOrderAcrossReversedAcknowledgements) {
     kept.apply(change::message_acknowledged{with_juliet, "second", "second-sent"});
     kept.apply(change::delivery_changed{with_juliet, "first", delivery::failed{}});
     const auto* chat = kept.find(with_juliet);
-    const auto& rows = threaded ? chat->threads.at("root") : chat->timeline;
+    const auto& rows =
+        threaded ? std::get<plugins::threads::chat_part<message>>(chat->plugins).answers.at("root") : chat->timeline;
     ASSERT_EQ(rows.size(), 3u);
     EXPECT_EQ(rows[0].id, "recent");
     EXPECT_EQ(rows[1].id, "first");

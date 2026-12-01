@@ -13,6 +13,7 @@ import mux.core;
 import mux.net;
 import mux.http;
 import mux.proto.matrix.client;
+import mux.plugin.threads.model;
 import mux.test.certificate;
 import gtest;
 
@@ -121,8 +122,13 @@ void sink::operator()(mux::change_t one) const {
     loom::ev::m_call_candidates_content_t candidates{};
     candidates.call_id = "ordered-call";
     to->account->send_event("!r:x.org", "m.call.candidates", std::move(candidates));
-    to->account->send_in_thread("!r:x.org", "> :neocat:\n\nreply", "$root", "$root", "$quoted",
-        {{2, 10, mux::run_style::custom_emoji{"mxc://original/neocat"}}});
+    // Into a thread: the threads plugin's part of the message says its root,
+    // and the latest event it answers for a client without threads.
+    mux::plugin_message_parts in_thread{};
+    std::get<mux::plugins::threads::message_part>(in_thread) = {.root = "$root", .latest = "$root"};
+    to->account->send("!r:x.org", "> :neocat:\n\nreply", "$quoted", {},
+                      {{2, 10, mux::run_style::custom_emoji{"mxc://original/neocat"}}}, std::nullopt,
+                      std::move(in_thread));
     to->account->react("!r:x.org", "$m1", "mxc://remote/neocat", true, ":neocat:");
     to->account->react("!r:x.org", "$m1", "hi mxc://remote/neocat", true, "hi :neocat:");
     to->account->react("!r:x.org", "$m1", "👍", true);
@@ -456,7 +462,7 @@ TEST(Matrix, MediaFallsBackToOriginalsAndReusesUploads) {
     account.fetch_media("mxc://x.org/ready", mux::media_use::thumbnail{}, 860);
     account.send_file("!r:x.org", "image", "uploaded image", "image.png", "image/png", true, 2, 2, "");
     account.send_file("!r:x.org", "video", "uploaded video", "video.mp4", "video/mp4", false, 2, 2, "",
-                      std::nullopt, std::nullopt, mux::video_look{1000, "video thumbnail", 2, 2});
+                      std::nullopt, {}, mux::video_look{1000, "video thumbnail", 2, 2});
     while (pictures.size() < 4 || acknowledged < 2)
       running.sleep(std::chrono::milliseconds(1));
     finished = true;
@@ -576,7 +582,7 @@ TEST(Http, PendingRequestsRetainTheirAuthorizationToken) {
     auto client_tls = mux::net::client_tls();
     mux::net::trust(client_tls, certificate.certificate_pem);
     mux::net::listener listening(running);
-    const mux::http::url where{"127.0.0.1", listening.port(), {}};
+    const mux::http::url where{.host = "127.0.0.1", .port = listening.port()};
     mux::http::connection direct(running, client_tls, where);
     mux::http::pool pooled(running, client_tls, where, std::nullopt, 1);
     std::string token(512, 'a');

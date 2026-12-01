@@ -115,8 +115,16 @@ add_test(NAME notifications COMMAND mux-notifications-test)
 if(MUX_UI)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   add_test(NAME about-metadata COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/about_test.py")
+  # mux.app.store and what it imports, not all of the program's parts
+  # (mux_app): those call into the accounts and the scene, which the
+  # program's own units instantiate (its split accounts, src/app/scene.cc),
+  # and a test of the store links none of them.
+  add_library(mux_test_store OBJECT)
+  target_sources(mux_test_store PUBLIC FILE_SET CXX_MODULES BASE_DIRS ${PROJECT_SOURCE_DIR}/src
+    FILES ${PROJECT_SOURCE_DIR}/src/app/store.cc)
+  target_link_libraries(mux_test_store PUBLIC mux_modules)
   add_executable(mux-store-test store_test.cc)
-  target_link_libraries(mux-store-test PRIVATE mux_app ${mux_gtest})
+  target_link_libraries(mux-store-test PRIVATE mux_test_store ${mux_gtest})
   add_test(NAME store COMMAND mux-store-test)
 
   add_executable(mux-ui-test ui_test.cc)

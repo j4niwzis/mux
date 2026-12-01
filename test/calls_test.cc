@@ -55,7 +55,7 @@ bool until(auto condition) {
 
 TEST(Calls, AudioDeviceFailureIsReported) {
   silent_audio::available = false;
-  session call({}, wake_call{}, {.open_timeout = std::chrono::milliseconds(50)});
+  session call({}, mux::calls::connect_choice{}, wake_call{}, {.open_timeout = std::chrono::milliseconds(50)});
   call.offer();
   bool failed = false;
   EXPECT_TRUE(until([&] {
@@ -70,7 +70,7 @@ TEST(Calls, AudioDeviceFailureIsReported) {
 
 TEST(Calls, StalledMicrophoneIsReported) {
   silent_audio::delivering = false;
-  session call({}, wake_call{}, {.frame_timeout = std::chrono::milliseconds(50)});
+  session call({}, mux::calls::connect_choice{}, wake_call{}, {.frame_timeout = std::chrono::milliseconds(50)});
   call.offer();
   bool failed = false;
   EXPECT_TRUE(until([&] {
@@ -84,7 +84,7 @@ TEST(Calls, StalledMicrophoneIsReported) {
 }
 
 TEST(Calls, TwoPeersConnectAndExchangeAudioDescriptions) {
-  session caller({}, wake_call{}), callee({}, wake_call{});
+  session caller({}, mux::calls::connect_choice{}, wake_call{}), callee({}, mux::calls::connect_choice{}, wake_call{});
   bool caller_up = false, callee_up = false, failed = false;
   auto relay = [&](session& from, session& to, bool& up, bool answering) {
     for (const auto& event : from.take())
@@ -132,7 +132,7 @@ TEST(Calls, BrowserTrackSurvivesHoldResumeAndIceRestart) {
     std::lock_guard held(events->lock);
     events->events.push_back(mux::calls::said::candidate{{candidate.candidate(), candidate.mid(), 0}});
   });
-  session call({}, wake_call{});
+  session call({}, mux::calls::connect_choice{}, wake_call{});
   int answers = 0;
   bool failed = false;
   rtc::Description::Direction answered_direction = rtc::Description::Direction::Unknown;
@@ -205,7 +205,7 @@ TEST(Calls, TcpAndTlsTurnProduceRelayCandidates) {
                             .port = static_cast<std::uint16_t>(tcp_port), .username = user, .password = password},
       mux::calls::ice_server{.kind = mux::calls::relay::turn_tls{}, .host = host,
                             .port = static_cast<std::uint16_t>(tls_port), .username = user, .password = password}}) {
-    session call({server}, wake_call{});
+    session call({server}, mux::calls::connect_choice{}, wake_call{});
     bool relayed = false;
     call.offer();
     EXPECT_TRUE(until([&] {
@@ -227,7 +227,7 @@ TEST(Calls, TlsTurnRejectsTheWrongCertificateName) {
   if (!host || !port) GTEST_SKIP();
   mux::calls::ice_server server{.kind = mux::calls::relay::turn_tls{}, .host = host,
       .port = static_cast<std::uint16_t>(std::stoi(port)), .username = "mux-test", .password = "mux-test-pass"};
-  session call({server}, wake_call{});
+  session call({server}, mux::calls::connect_choice{}, wake_call{});
   bool relayed = false;
   call.offer();
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);

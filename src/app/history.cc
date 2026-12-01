@@ -150,6 +150,11 @@ class history_part {
     spl::visit(
         spl::overloaded{
             [&](const mux::change::history_position& c) {
+              // A page asked for a window no longer there: let go by the model
+              // (window_generation), and by the gaps too -- read against the
+              // window now, it was taken to close one it never reached.
+              if (c.generation != 0 && c.generation != s_->model->window_generation(c.in) + 1)
+                return;
               const mux::conversation* chat = s_->model->find(c.in);
               if (const auto paged = paging_from_.find(c.in); paged != paging_from_.end()) {
                 auto& gaps = gaps_of(c.in);

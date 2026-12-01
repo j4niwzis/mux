@@ -176,6 +176,15 @@ class jumps_part {
       chat_returns_.pop_back();
     if (going_ && going_->in != in)
       going_.reset();
+    // What the chat left was aimed at let go too: told with the next chat,
+    // its key -- a message of the other chat -- kept the list from opening
+    // at its end (it opens there only where it aims at nothing), and it
+    // opened at the top of its window, sliding up and asking for older
+    // history page after page, for good: a chat chosen while the one before
+    // was still going to its first unread turned and never settled (a
+    // tester's, on a slow board). A new number, so that the list reads it as
+    // another aim, at nothing.
+    aim_ = {.number = ++number_};
     const mux::conversation* chat = in ? s_->model->find(*in) : nullptr;
     // Its bubbles as its levels say: set before its rows are made.
     s_->looks.bubbles = in ? s_->kept->looks_in_effect(*in).bubbles : mux::config::bubble_look{};

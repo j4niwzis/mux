@@ -372,6 +372,80 @@ TEST(Matrix, AFailedSyncSaysWhyAndIsTakenBackOnceASyncWorks) {
   EXPECT_NE(std::find(std::next(troubled), states.end(), mux::connection_t{mux::connection::online{}}), states.end());
 }
 
+// The machine woken during the back-off after a failed sync: the wait cut
+// short, the next sync made at once -- and, the back-off back to a second
+// by the waking, "Reconnecting" still taken back by the sync that works
+// (taken back only where the back-off was longer, it stayed up for good).
+TEST(Matrix, WokenDuringTheBackOffTheSyncGoesOnAndReconnectingGoes) {
+  const auto certificate = mux::test::self_signed();
+  mux::net::loop running;
+  auto server_tls = mux::net::server_tls(certificate.certificate_pem, certificate.key_pem);
+  auto client_tls = mux::net::client_tls();
+  mux::net::trust(client_tls, certificate.certificate_pem);
+  mux::net::listener listening(running);
+  recorder seen{.running = &running, .sent = true};
+  int syncs = 0;
+  running.spawn([&] {
+    for (;;) {
+      auto socket = listening.accept();
+      auto wire = std::make_shared<mux::net::stream>(running, server_tls, std::move(socket));
+      running.spawn([&, wire] {
+        if (!wire->accept_tls())
+          return;
+        std::string pending;
+        for (auto it = wire->input().begin(); it != std::default_sentinel; ++it) {
+          pending += *it;
+          while (auto one = take(pending)) {
+            std::string reply = answer("{}");
+            bool wake_after = false;
+            if (one->target.starts_with("/_matrix/client/v3/login")) {
+              reply = answer(login);
+            } else if (one->target.starts_with("/_matrix/client/v3/sync")) {
+              ++syncs;
+              if (one->target.find("since=") == std::string::npos) {
+                reply = answer(first_sync);
+              } else if (syncs == 2) {
+                reply = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
+                wake_after = true;
+              } else {
+                reply = answer(R"({"next_batch":"s)" + std::to_string(syncs) + R"("})");
+                if (syncs >= 4)
+                  seen.account->stop();
+              }
+            }
+            wire->write(reply);
+            wire->flush();
+            // Woken a moment later: while the account waits out its back-off.
+            if (wake_after)
+              running.spawn([&] {
+                running.sleep(std::chrono::milliseconds(300));
+                seen.account->sync_now();
+              });
+          }
+        }
+      });
+    }
+  });
+  mux::vault::vault vault;
+  mux::proto::matrix::client::settings how{.user_id = "@a:x.org",
+                            .password = "pw",
+                            .homeserver = "https://127.0.0.1:" + std::to_string(listening.port()),
+                            .sync_timeout = std::chrono::milliseconds(0),
+                            .vault = &vault};
+  seen.account.emplace(running, client_tls, how, sink{&seen});
+  seen.account->start();
+  running.run();
+  const auto& states = seen.states;
+  const auto troubled = std::ranges::find_if(states, [](const mux::connection_t& state) {
+    return spl::visit(spl::overloaded{[](const mux::connection::connecting& now) { return now.reason.has_value(); },
+                                      [](const auto&) { return false; }},
+                      state);
+  });
+  ASSERT_NE(troubled, states.end());
+  EXPECT_NE(std::find(std::next(troubled), states.end(), mux::connection_t{mux::connection::online{}}), states.end());
+  EXPECT_GE(syncs, 4);
+}
+
 TEST(Matrix, SharedAccountPacksReuseStorageUntilTheirContentChanges) {
   const auto certificate = mux::test::self_signed();
   mux::net::loop running;

@@ -109,6 +109,8 @@ class chat_list_part {
     if (seen_ == seen)
       return;
     seen_ = seen;
+    // The folders' context worked out once for this pass (context_of).
+    ctx_.reset();
     const kept_view kept = this->read_kept(list.account);
     this->keep_folder(now, kept, list);
     this->put(list);
@@ -380,7 +382,18 @@ class chat_list_part {
   // What a folder is worked out in, for the plugins that say what theirs
   // are (contract::chat_folders): the account listed, its chats opened as
   // lists of chats (forums), what is kept of the bars and of Home.
-  [[nodiscard]] mux::ui::folder_context context_of(const mux::model& now, const kept_view& kept,
+  // Once a pass: the folders, the side and the listing each asked for it --
+  // every chat of the account asked of every plugin whether it opens as a
+  // list of chats, five times over at each change that came.
+  [[nodiscard]] const mux::ui::folder_context& context_of(const mux::model& now, const kept_view& kept,
+                                                          const std::optional<mux::account_id>& listed) const {
+    if (!ctx_ || ctx_of_ != listed) {
+      ctx_ = this->make_context(now, kept, listed);
+      ctx_of_ = listed;
+    }
+    return *ctx_;
+  }
+  [[nodiscard]] mux::ui::folder_context make_context(const mux::model& now, const kept_view& kept,
                                                    const std::optional<mux::account_id>& listed) const {
     (void)kept;
     mux::ui::folder_context ctx{.in = listed ? now.accounts().find(*listed) : nullptr};
@@ -649,6 +662,9 @@ class chat_list_part {
   kept_settings* k_;
   const mux::ui::palette* colours_;
   std::optional<inputs> seen_;
+  // The folders' context of this pass, and for which account (context_of).
+  mutable std::optional<mux::ui::folder_context> ctx_;
+  mutable std::optional<mux::account_id> ctx_of_;
   std::uint64_t revision_ = 0;
   std::vector<mux::conversation_id> order_;
   // The server search: what was asked, by which account, and what came.

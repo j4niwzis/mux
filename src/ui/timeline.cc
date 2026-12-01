@@ -254,6 +254,26 @@ struct timeline_rows {
       return found->second;
     return named.emplace(said.id, rooms_named_in(in, said, now)).first->second;
   }
+  // A message's first link, worked out once for its text: found anew for
+  // every row of the window at every change of the chat -- its HTML read
+  // whole, or its text scanned, eighty messages each time a receipt or a
+  // typing notice came -- a slow board's frames went to it. Found again only
+  // where its text is another (an edit).
+  [[nodiscard]] static std::optional<std::string> link_of_row(const message& said) {
+    struct found {
+      std::string plain;
+      std::optional<std::string> html;
+      std::optional<std::string> link;
+    };
+    thread_local std::map<std::string, found> kept;
+    if (kept.size() > 4096)
+      kept.clear();
+    if (const auto at = kept.find(said.id); at != kept.end() && at->second.plain == said.body.plain && at->second.html == said.body.html)
+      return at->second.link;
+    auto link = first_link_of(said);
+    kept.insert_or_assign(said.id, found{said.body.plain, said.body.html, link});
+    return link;
+  }
   // Each plugin's marks over the messages shown (contract::row_marks), and
   // a row's of them.
   template <class... Features>
@@ -323,7 +343,7 @@ struct timeline_rows {
                facts.quote_said = quoted ? std::optional(quoted->body) : std::nullopt;
                facts.quote_known = quoted != nullptr;
              }
-             if (const auto link = first_link_of(said); link && program)
+             if (const auto link = link_of_row(said); link && program)
                facts.preview_known = program->previews.contains(*link);
              facts.marks = marks_on(marks, said.id);
              if (program)

@@ -799,6 +799,12 @@ struct conversation {
   // Counted up whenever its members change: what shows them is made again
   // only then -- a big room has thousands.
   std::uint64_t members_revision = 0;
+  // Moved with every change of the chat that its messages' rows may show --
+  // every change but those a plugin says touch only the chat (who is
+  // typing): what the timeline's window is made again by, not the chat's
+  // own revision, which a typing notice moved, and the window's rows were
+  // all made and compared again for each.
+  std::uint64_t timeline_revision = 0;
   // Invited to, not joined: who asked. Joined, or declined, it goes.
   std::optional<invite_info> invite;
   // Changed whole by the model's edits, as one part: what is in it is not

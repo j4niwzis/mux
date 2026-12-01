@@ -13,6 +13,9 @@ export namespace mux::plugins::typing {
 struct typing_now {
   conversation_id in;
   std::vector<std::string> who;
+  // Shown in the chat's head, on no message's row: the timeline's window
+  // not made again for it (mux::conversation::timeline_revision).
+  static constexpr bool chat_only = true;
 };
 inline void applied_to(const typing_now& one, conversation& where) { std::get<chat_part<message>>(where.plugins).who = one.who; }
 using changes = mux::change_list<typing_now>;

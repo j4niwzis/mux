@@ -214,7 +214,8 @@ struct timeline_rows {
       return 0;
     const auto* in = now.root().accounts.findItem(told.of->account);
     const auto* one = in ? in->fValue.conversations.findItem(told.of->id) : nullptr;
-    return one ? one->fRevision : 0;
+    // What its rows show moved, not the chat itself (who is typing).
+    return one ? one->fValue.timeline_revision : 0;
   }
   static std::size_t count(const chats_model& now, const Told& told) { return seen_of(now, told).size(); }
   static std::string key(const chats_model& now, const Told& told, std::size_t i) { return seen_of(now, told).at(i).id; }

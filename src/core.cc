@@ -594,6 +594,15 @@ concept protocol_change = protocols_change<Change>(protocols{});
 // (mux.plugins.changes) -- its part of the program takes it, not the model.
 template <class Change>
 concept plugin_change = lists_change<Change>(plugin_changes{});
+// A plugin's change of a chat's part of its own (applied_to); and one that
+// touches nothing a message's row shows (Change::chat_only).
+template <class Change>
+concept chat_applied = plugin_change<Change> && requires(const Change& one, conversation& where) {
+  one.in;
+  applied_to(one, where);
+};
+template <class Change>
+concept quiet_chat_applied = chat_applied<Change> && requires { Change::chat_only; };
 
 // The model: every account, and every change applied to it.
 // What a protocol's own change does to the model: nothing, unless the
@@ -771,6 +780,15 @@ class model {
   // told of the change, nothing else in the model.
   template <class F>
   void in_chat(const conversation_id& id, F&& change) {
+    this->in_chat_quietly(id, [&](conversation& kept) {
+      change(kept);
+      ++kept.timeline_revision;
+    });
+  }
+  // A change of the chat that none of its messages' rows shows (who is
+  // typing): its timeline_revision left as it is.
+  template <class F>
+  void in_chat_quietly(const conversation_id& id, F&& change) {
     if (this->chat_in(id) == nullptr)
       this->in_account(id.account, [&](account& kept) {
         if (!kept.conversations.contains(id.id))
@@ -1245,13 +1263,15 @@ class model {
   // a room's threads listed, for one).
   template <plugin_change Change>
   void on(const Change&) {}
-  template <plugin_change Change>
-    requires requires(const Change& one, conversation& where) {
-      one.in;
-      applied_to(one, where);
-    }
+  template <chat_applied Change>
   void on(const Change& one) {
     this->in_chat(one.in, [&](conversation& where) { applied_to(one, where); });
+  }
+  // One its plugin says touches only the chat (Change::chat_only: who is
+  // typing): the chat's timeline_revision not moved by it.
+  template <quiet_chat_applied Change>
+  void on(const Change& one) {
+    this->in_chat_quietly(one.in, [&](conversation& where) { applied_to(one, where); });
   }
   void on(const change::message_acknowledged& one) {
     // An answer that finds no message -- not the one sent, not the server's

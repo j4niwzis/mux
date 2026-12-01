@@ -498,20 +498,35 @@ class chat_list_part {
     for (const mux::conversation*& one : chats)
       if (auto made = scope_plugins::row(*s_, *one, *in, [&](const mux::conversation& topic) { return this->events_of(kept, topic); }))
         one = &out.made_rows.insert_or_assign(one->id, std::move(*made)).first->second;
+    // Each chat's room events and the place it sorts at, worked out once:
+    // asked of the sort's projection, both were worked out again at every
+    // comparison -- the chat's filter read from the settings, its timeline
+    // walked back for its newest shown -- n log n times for each change that
+    // came, and again for each row made (a slow board's lag, in a debug build).
+    struct sorted {
+      const mux::conversation* one;
+      mux::room_event_filter events;
+      std::pair<bool, std::chrono::sys_time<std::chrono::milliseconds>> at;
+    };
+    auto order = chats | std::views::transform([&](const mux::conversation* one) {
+                   mux::room_event_filter events = this->events_of(kept, *one);
+                   const mux::message* last = mux::newest(*one, events);
+                   return sorted{one, std::move(events),
+                                 {one->invite.has_value(), last ? last->at : std::chrono::sys_time<std::chrono::milliseconds>{}}};
+                 }) | std::ranges::to<std::vector>();
     // Invites first, as Element lists them; then by their newest.
-    std::ranges::sort(chats, std::ranges::greater{}, [&](const mux::conversation* one) {
-      const mux::message* last = mux::newest(*one, this->events_of(kept, *one));
-      return std::pair{one->invite.has_value(), last ? last->at : std::chrono::sys_time<std::chrono::milliseconds>{}};
-    });
+    std::ranges::sort(order, std::ranges::greater{}, &sorted::at);
     // The chat open -- or, where Alt+Up or Alt+Down went to a list of chats, that.
     const auto is_chosen = [&](const mux::conversation* one) { return list.pointed ? *list.pointed == one->id : chat.chosen && *chat.chosen == one->id; };
-    out.chats = chats | std::views::transform([&](const mux::conversation* one) {
-                  const auto events = this->events_of(kept, *one);
+    out.chats = order | std::views::as_rvalue | std::views::transform([&](sorted each) {
+                  const mux::conversation* one = each.one;
+                  const auto strip = strip_for(one);
+                  auto view = mux::ui::conversation_view_of(s_->ui, *one, is_chosen(one), kept.muted.contains(one->id),
+                                                            s_->draft_of(one->id), each.events, strip);
                   return mux::ui::listed_chat{.id = one->id,
-                                              .view = mux::ui::conversation_view_of(s_->ui, *one, is_chosen(one), kept.muted.contains(one->id),
-                                                                                    s_->draft_of(one->id), events, strip_for(one)),
-                                              .events = events,
-                                              .strip = strip_for(one),
+                                              .view = std::move(view),
+                                              .events = std::move(each.events),
+                                              .strip = strip,
                                               .height = mux::ui::conversation_height(*one)};
                 }) | std::ranges::to<std::vector>();
     return out;

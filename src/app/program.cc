@@ -496,7 +496,7 @@ struct app : kept_settings {
   bool keys_asked_free = false;
   // And to the chats, the window's other model.
   skiff::bind::Binding<mux::chats_model> chats_binding;
-  void show_chats_now();
+  void show_chats_now(bool whole = true);
   void take_page_input();
   void settle_model();
   void show_looks();
@@ -531,7 +531,7 @@ struct app : kept_settings {
   // overload.
   // `from`: who asked -- said on stderr where MUX_TRACE_FRAMES is set, to
   // find what rebuilds the window when nothing should.
-  void refresh(std::source_location from = std::source_location::current());
+  void refresh(bool whole = true, std::source_location from = std::source_location::current());
   // Each thing the window shows of the settings, brought up to date.
   void note_spaces();
   // Every chat of every account.

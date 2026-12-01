@@ -69,6 +69,10 @@ struct services {
   // window brought up to date with the model a part changed; the window
   // made again, in a theme or an accent chosen.
   bool refresh_due = false;
+  // Only the chats changed (what came from the network, nothing beside the
+  // chats): the window brought up to date by the chats' change log, not
+  // walked whole against everything (app::refresh(false)).
+  bool chats_due = false;
   // Whether the window has the keyboard's focus, and is on screen at all:
   // a message to the chat being read then notifies nothing.
   bool window_focused = true;

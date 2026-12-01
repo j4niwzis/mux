@@ -263,7 +263,33 @@ void app::take_arriving(std::chrono::milliseconds most) {
   // each refresh walks the whole window against the model, and a frame that
   // took arrivals, then marked what was read, then the mentions seen, walked
   // it three or four times -- 250 ms each on a slow board, in a debug build.
-  shared.refresh_due = true;
+  // And walked whole only where something beside the chats came -- a
+  // preview, a profile, a protocol's state: what changed only the chats
+  // reaches the window by their change log.
+  const bool beside_chats = std::ranges::any_of(changes, [](const mux::change_t& one) {
+    return spl::visit(spl::overloaded{[](const mux::change::preview_loaded&) { return true; },
+                                      [](const mux::change::room_previewed&) { return true; },
+                                      [](const mux::change::profile_found&) { return true; },
+                                      [](const mux::change::profile_saved&) { return true; },
+                                      [](const mux::change::presence_changed&) { return true; },
+                                      [](const mux::change::trust_changed&) { return true; },
+                                      [](const mux::change::devices_listed&) { return true; },
+                                      [](const mux::change::protocol_state_changed&) { return true; },
+                                      [](const mux::change::notifications_changed&) { return true; },
+                                      [](const mux::change::connection_changed&) { return true; },
+                                      [](const mux::change::account_removed&) { return true; },
+                                      [](const mux::change::room_created&) { return true; },
+                                      [](const mux::change::directory_listed&) { return true; },
+                                      [](const mux::change::people_found&) { return true; },
+                                      [](const mux::change::notice&) { return true; },
+                                      [](const mux::change::refused&) { return true; },
+                                      [](const auto&) { return false; }},
+                      one);
+  });
+  if (beside_chats)
+    shared.refresh_due = true;
+  else
+    shared.chats_due = true;
   // A room the user made: opened once the model has it.
   if (made_room_ && model->find(*made_room_))
     this->open_chat(*std::exchange(made_room_, std::nullopt), std::nullopt);
@@ -418,14 +444,15 @@ void app::settle_model() {
 
 // The chat screen read again by the chats binding: against everything the
 // model holds beside the chats, whether or not they moved.
-void app::show_chats_now() {
+void app::show_chats_now(bool whole) {
   // The chat chosen, as what is shown has it, read first.
   this->refresh_shown();
   press_target_now() = {&this->state, this};
   // What is kept read first, where it moved since: the screen reads each
   // chat's settings from it as it is shown.
   window_binding.refresh(root(), this->state);
-  chats_binding.invalidate();
+  if (whole)
+    chats_binding.invalidate();
   chats_binding.refresh(root(), model->chats());
 }
 
@@ -581,7 +608,7 @@ void app::before_frame() {
   // at once when it is opened or left.
   if (const auto& chosen = shared.chosen(); chosen && !this->page_over_chats())
     if (const auto seen = jumps.last_seen(); seen && reading.mark_seen(*chosen, *seen))
-      shared.refresh_due = true;
+      shared.chats_due = true;
   // The mentions and reactions for the user whose messages are on screen,
   // seen -- only those, as tdesktop's.
   if (const auto& chosen = shared.chosen())
@@ -591,7 +618,7 @@ void app::before_frame() {
       const auto marked = [&](const mux::unread_mark& mark) { return std::ranges::contains(shown, mark.target); };
       if (std::ranges::any_of(chat->unread_mentions, marked) || std::ranges::any_of(chat->unread_reactions, marked)) {
         model->apply(mux::change_t{mux::change::marks_shown{*chosen, std::move(shown)}});
-        shared.refresh_due = true;
+        shared.chats_due = true;
       }
     }
   // The input has the keyboard's focus whenever nothing else does -- at the
@@ -648,9 +675,10 @@ void app::before_frame() {
     this->apply(*jump);
   if (std::exchange(shared.rebuild_due, false))
     this->rebuild_in_theme();
-  if (std::exchange(shared.refresh_due, false)) {
+  const bool whole = std::exchange(shared.refresh_due, false);
+  if (std::exchange(shared.chats_due, false) || whole) {
     const auto began = std::chrono::steady_clock::now();
-    this->refresh();
+    this->refresh(whole);
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
     last_refresh_ms_ = std::min(ms, 1000.0);
     if (ms >= 30.0)
@@ -697,7 +725,7 @@ void app::show_conversations() {
 
 
 
-void app::refresh(std::source_location from) {
+void app::refresh(bool whole, std::source_location from) {
   static const bool traced = std::getenv("MUX_TRACE_FRAMES") != nullptr;
   if (traced)
     std::println(std::cerr, "[frame] refresh from {}:{} ({})", std::filesystem::path(from.file_name()).filename().string(),
@@ -710,7 +738,7 @@ void app::refresh(std::source_location from) {
   this->note_spaces();
   // The chat screen, as the chats binding reads it: against everything the
   // model holds beside the chats, and shown again whether or not they moved.
-  this->show_chats_now();
+  this->show_chats_now(whole);
   // The newly made range is now known, including a just-opened chat.
   pictures.ask();
   // The accounts page, where it is up: the account being added shown in,

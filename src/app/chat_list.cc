@@ -512,40 +512,58 @@ class chat_list_part {
     for (const mux::conversation*& one : chats)
       if (auto made = scope_plugins::row(*s_, *one, *in, [&](const mux::conversation& topic) { return this->events_of(kept, topic); }))
         one = &out.made_rows.insert_or_assign(one->id, std::move(*made)).first->second;
-    // Each chat's room events and the place it sorts at, worked out once:
-    // asked of the sort's projection, both were worked out again at every
-    // comparison -- the chat's filter read from the settings, its timeline
-    // walked back for its newest shown -- n log n times for each change that
-    // came, and again for each row made (a slow board's lag, in a debug build).
-    struct sorted {
-      const mux::conversation* one;
-      mux::room_event_filter events;
-      std::pair<bool, std::chrono::sys_time<std::chrono::milliseconds>> at;
-    };
-    // On every core: each chat's own, read from the model, written to its slot.
-    std::vector<sorted> order(chats.size());
-    s_->work->each(chats.size(), [&](std::size_t i) {
-      const mux::conversation* one = chats[i];
-      mux::room_event_filter events = this->events_of(kept, *one);
-      const mux::message* last = mux::newest(*one, events);
-      order[i] = sorted{one, std::move(events),
-                        {one->invite.has_value(), last ? last->at : std::chrono::sys_time<std::chrono::milliseconds>{}}};
-    });
-    // Invites first, as Element lists them; then by their newest.
-    std::ranges::sort(order, std::ranges::greater{}, &sorted::at);
+    // Each chat's row and the place it sorts at: made again only for the
+    // chats that changed since the last pass -- by the chat's own revision
+    // in the model, and what the row reads beside it (the settings, the
+    // draft, whether it is open, muted, its strip). Every chat's row was
+    // made at each change that came -- its filter read from the settings,
+    // its timeline walked back for its newest, its view and preview made --
+    // for one chat that changed: a slow board's frames went to it.
+    const auto kept_at = k_->state.revision();
     // The chat open -- or, where Alt+Up or Alt+Down went to a list of chats, that.
     const auto is_chosen = [&](const mux::conversation* one) { return list.pointed ? *list.pointed == one->id : chat.chosen && *chat.chosen == one->id; };
-    out.chats = order | std::views::as_rvalue | std::views::transform([&](sorted each) {
-                  const mux::conversation* one = each.one;
-                  const auto strip = strip_for(one);
-                  auto view = mux::ui::conversation_view_of(s_->ui, *one, is_chosen(one), kept.muted.contains(one->id),
-                                                            s_->draft_of(one->id), each.events, strip);
-                  return mux::ui::listed_chat{.id = one->id,
-                                              .view = std::move(view),
-                                              .events = std::move(each.events),
-                                              .strip = strip,
-                                              .height = mux::ui::conversation_height(*one)};
-                }) | std::ranges::to<std::vector>();
+    struct entry {
+      std::pair<bool, std::chrono::sys_time<std::chrono::milliseconds>> at;
+      mux::ui::listed_chat listed;
+      row_key key;
+      bool kept_before = false;
+    };
+    auto entries = chats | std::views::transform([&](const mux::conversation* one) {
+                     row_key key{.revision = revision_of(now, *one),
+                                 .kept = kept_at,
+                                 .chosen = is_chosen(one),
+                                 .muted = kept.muted.contains(one->id),
+                                 .draft = s_->draft_of(one->id),
+                                 .strip = strip_for(one)};
+                     if (key.revision != 0)
+                       if (const auto found = rows_.find(one->id); found != rows_.end() && found->second.key == key) {
+                         entry same{found->second.at, found->second.listed, std::move(key), true};
+                         // Its protocol's badges read anew: they move with its
+                         // account's state, not with the chat.
+                         same.listed.view.badges = mux::proto::row_badges(mux::ui::protocol_state_of(s_->ui, one->id.account), *one);
+                         return same;
+                       }
+                     mux::room_event_filter events = this->events_of(kept, *one);
+                     const mux::message* last = mux::newest(*one, events);
+                     auto view = mux::ui::conversation_view_of(s_->ui, *one, key.chosen, key.muted, key.draft, events, key.strip);
+                     return entry{{one->invite.has_value(), last ? last->at : std::chrono::sys_time<std::chrono::milliseconds>{}},
+                                  mux::ui::listed_chat{.id = one->id,
+                                                       .view = std::move(view),
+                                                       .events = std::move(events),
+                                                       .strip = key.strip,
+                                                       .height = mux::ui::conversation_height(*one)},
+                                  std::move(key),
+                                  false};
+                   }) | std::ranges::to<std::vector>();
+    // Kept for the next pass; those no longer listed let go now and then.
+    if (rows_.size() > 2 * entries.size() + 64)
+      rows_.clear();
+    for (const entry& each : entries | std::views::filter([](const entry& one) { return !one.kept_before && one.key.revision != 0; }))
+      rows_.insert_or_assign(each.listed.id, kept_row{each.key, each.at, each.listed});
+    // Invites first, as Element lists them; then by their newest.
+    std::ranges::sort(entries, std::ranges::greater{}, &entry::at);
+    out.chats = entries | std::views::as_rvalue | std::views::transform([](entry each) { return std::move(each.listed); }) |
+                std::ranges::to<std::vector>();
     return out;
   }
 
@@ -662,6 +680,27 @@ class chat_list_part {
   kept_settings* k_;
   const mux::ui::palette* colours_;
   std::optional<inputs> seen_;
+  // A chat's row as it was last made, and what it was made from (listing_of).
+  struct row_key {
+    skiff::model::Revision revision = 0, kept = 0;
+    bool chosen = false, muted = false;
+    std::string draft;
+    std::optional<skia::SkColor> strip;
+    friend bool operator==(const row_key&, const row_key&) = default;
+  };
+  struct kept_row {
+    row_key key;
+    std::pair<bool, std::chrono::sys_time<std::chrono::milliseconds>> at;
+    mux::ui::listed_chat listed;
+  };
+  std::map<mux::conversation_id, kept_row> rows_;
+  // A chat's own revision in the model; 0 for a row a plugin made for it (a
+  // forum's), which is made each time.
+  [[nodiscard]] static skiff::model::Revision revision_of(const mux::model& now, const mux::conversation& one) {
+    const auto* account = now.chats().root().accounts.findItem(one.id.account);
+    const auto* item = account ? account->fValue.conversations.findItem(one.id.id) : nullptr;
+    return item != nullptr && &item->fValue == &one ? item->fRevision : 0;
+  }
   // The folders' context of this pass, and for which account (context_of).
   mutable std::optional<mux::ui::folder_context> ctx_;
   mutable std::optional<mux::account_id> ctx_of_;

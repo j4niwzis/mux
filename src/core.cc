@@ -854,7 +854,33 @@ class model {
   void on(const change::account_removed& one) {
     (void)chats_.apply(skiff::model::take<account>(one.account));
   }
+  // Whether two of a kind are the same: by their == where they have one, and
+  // taken to differ where they have none.
+  template <class T>
+    requires std::equality_comparable<T>
+  [[nodiscard]] static bool same_value(const T& a, const T& b) {
+    return a == b;
+  }
+  template <class T>
+  [[nodiscard]] static bool same_value(const T&, const T&) {
+    return false;
+  }
+  // What a chat's update says, all as the chat has it already.
+  [[nodiscard]] static bool same_as_held(const conversation& kept, const change::conversation_updated& one) {
+    return same_value(kept.kind, one.kind) && kept.name == one.name && kept.avatar == one.avatar && kept.topic == one.topic &&
+           kept.encrypted == one.encrypted && kept.encrypted_since == one.encrypted_since && kept.unread == one.unread &&
+           kept.highlights == one.highlights && kept.space == one.space && kept.children == one.children && kept.groups == one.groups &&
+           kept.member_count == one.member_count && kept.alias == one.alias && same_value(kept.emotes, one.emotes) &&
+           same_value(kept.stickers, one.stickers) && same_value(kept.theirs, one.theirs) && kept.other_aliases == one.other_aliases &&
+           same_value(kept.invite, one.invite);
+  }
   void on(const change::conversation_updated& one) {
+    // Nothing new: the chat not touched. Each sync sends the rooms that had
+    // anything in them again, as they are, and every one of them moved its
+    // revision -- the chat list and the window of messages made again for
+    // what had not changed.
+    if (const conversation* held = this->chat_in(one.id); held != nullptr && same_as_held(*held, one))
+      return;
     this->in_chat(one.id, [&](conversation& kept) {
     kept.kind = one.kind;
     kept.name = one.name;

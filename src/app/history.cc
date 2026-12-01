@@ -333,6 +333,15 @@ class history_part {
     s_->work->run([this, in = one.in, from = one.from, before, front, from_server]() -> workers::done_t {
       auto kept = s_->store->older(in, before, 100);
       return [this, in, from, front, from_server, kept = std::move(kept)]() mutable {
+        // Read for the chat as it was asked, from its oldest then: where that
+        // is no longer its oldest -- a window around a message jumped to put
+        // in its place while the disk was read, slower on a slow board -- what
+        // was read follows nothing it holds now, and put before it, it went
+        // at the top of another stretch of the history, a gap hidden under
+        // it. Let go: the list asks again at its top.
+        if (const mux::conversation* now = s_->model->find(in);
+            !now || (now->timeline.empty() ? std::optional<std::string>() : std::optional(now->timeline.front().id)) != front)
+          return;
         // Up to the first gap from the newest: what is before it is not
         // known to follow.
         const auto& gaps = gaps_of(in);

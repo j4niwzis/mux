@@ -1355,7 +1355,39 @@ class model {
     if (const auto quoted = where.quoted.find(std::string(id)); quoted != where.quoted.end()) return &quoted->second;
     return nullptr;
   }
+  // A reaction's message as the chat holds it, without changing the chat.
+  [[nodiscard]] static const message* held_target(const conversation& where, std::string_view id) {
+    const auto newest_first = where.timeline | std::views::reverse;
+    if (const auto found = std::ranges::find(newest_first, id, &message::id); found != newest_first.end())
+      return &*found;
+    if (const auto quoted = where.quoted.find(std::string(id)); quoted != where.quoted.end())
+      return &quoted->second;
+    return nullptr;
+  }
   void on(const change::reaction_changed& one) {
+    // Nothing of the chat changes -- its message not here yet (kept waiting,
+    // beside the chat), or the same reaction again -- the chat not touched:
+    // each moved its revision, the chat made again for nothing.
+    if (const conversation* held = this->chat_in(one.in)) {
+      const message* target = held_target(*held, one.id);
+      if (target == nullptr) {
+        auto& waiting = waiting_reactions_[{one.in, one.id}];
+        if (one.added) {
+          if (waiting.size() < kReactionsWaiting)
+            waiting.push_back(one);
+        } else {
+          std::erase_if(waiting, [&](const change::reaction_changed& each) { return each.key == one.key && each.who == one.who; });
+        }
+        return;
+      }
+      const auto already = target->reactions.find(one.key);
+      const bool there = already != target->reactions.end() && already->second.contains(one.who);
+      const bool event_there = one.event.empty() || std::ranges::any_of(target->reaction_events, [&](const message::reaction_event& each) {
+                                 return each.event == one.event && each.key == one.key && each.who == one.who;
+                               });
+      if (one.added ? there && event_there : !there && already == target->reactions.end())
+        return;
+    }
     this->in_chat(one.in, [&](conversation& where) {
     if (reaction_target(where, one.id) == nullptr) {
       auto& waiting = waiting_reactions_[{one.in, one.id}];

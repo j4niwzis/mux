@@ -9,6 +9,7 @@ module;
 export module mux.calls.relay;
 
 import std;
+import splice;
 import mux.net;
 
 export namespace mux::calls {
@@ -19,6 +20,12 @@ namespace via {
 struct socks5 {};
 struct http {};
 }  // namespace via
+// What the tunnel carries to its server: TLS it makes itself (TURN over
+// TLS), or the bytes as they are (TURN over TCP, reached through a proxy).
+namespace over {
+struct tls {};
+struct plain {};
+}  // namespace over
 struct through {
   std::variant<via::socks5, via::http> way;
   std::string host;
@@ -28,8 +35,9 @@ struct through {
 };
 class turn_tls_tunnel {
  public:
-  turn_tls_tunnel(std::string host, std::uint16_t port, std::optional<through> proxy = std::nullopt)
-      : host_(std::move(host)), port_(port), proxy_(std::move(proxy)), tls_(net::client_tls()),
+  turn_tls_tunnel(std::string host, std::uint16_t port, std::optional<through> proxy = std::nullopt,
+                  std::variant<over::tls, over::plain> carried = over::tls{})
+      : host_(std::move(host)), port_(port), proxy_(std::move(proxy)), over_(carried), tls_(net::client_tls()),
         listener_(io_, {boost::asio::ip::address_v4::loopback(), 0}) {
     local_port_ = listener_.local_endpoint().port();
     boost::asio::co_spawn(io_, accept(), boost::asio::detached);
@@ -61,23 +69,46 @@ class turn_tls_tunnel {
       remote.lowest_layer().close(ignored);
     }
   };
-  static boost::asio::awaitable<void> upload(std::shared_ptr<connection> peer) {
+  // The server's side of a connection: through its TLS, or the socket itself.
+  struct tls_remote {
+    auto& operator()(connection& peer) const { return peer.remote; }
+  };
+  struct plain_remote {
+    auto& operator()(connection& peer) const { return peer.remote.next_layer(); }
+  };
+  template <class Remote>
+  static boost::asio::awaitable<void> upload(std::shared_ptr<connection> peer, Remote remote) {
     try {
       std::array<unsigned char, 16 * 1024> bytes{};
       for (;;) {
         const auto size = co_await peer->local.async_read_some(boost::asio::buffer(bytes), boost::asio::use_awaitable);
-        co_await boost::asio::async_write(peer->remote, boost::asio::buffer(bytes.data(), size), boost::asio::use_awaitable);
+        co_await boost::asio::async_write(remote(*peer), boost::asio::buffer(bytes.data(), size), boost::asio::use_awaitable);
       }
     } catch (const std::exception&) { peer->close(); }
   }
-  static boost::asio::awaitable<void> download(std::shared_ptr<connection> peer) {
+  template <class Remote>
+  static boost::asio::awaitable<void> download(std::shared_ptr<connection> peer, Remote remote) {
     try {
       std::array<unsigned char, 16 * 1024> bytes{};
       for (;;) {
-        const auto size = co_await peer->remote.async_read_some(boost::asio::buffer(bytes), boost::asio::use_awaitable);
+        const auto size = co_await remote(*peer).async_read_some(boost::asio::buffer(bytes), boost::asio::use_awaitable);
         co_await boost::asio::async_write(peer->local, boost::asio::buffer(bytes.data(), size), boost::asio::use_awaitable);
       }
     } catch (const std::exception&) { peer->close(); }
+  }
+  template <class Remote>
+  boost::asio::awaitable<void> piped(std::shared_ptr<connection> peer, Remote remote) {
+    peer->deadline.cancel();
+    boost::asio::co_spawn(io_, upload(peer, remote), boost::asio::detached);
+    co_await download(peer, remote);
+  }
+  boost::asio::awaitable<void> secured(std::shared_ptr<connection> peer) {
+    if (!SSL_set_tlsext_host_name(peer->remote.native_handle(), host_.c_str()))
+      throw std::runtime_error("Could not set TURN server TLS name");
+    peer->remote.set_verify_mode(boost::asio::ssl::verify_peer);
+    peer->remote.set_verify_callback(net::peer_verification{host_});
+    co_await peer->remote.async_handshake(boost::asio::ssl::stream_base::client, boost::asio::use_awaitable);
+    co_await this->piped(peer, tls_remote{});
   }
   boost::asio::awaitable<void> connect(std::shared_ptr<connection> peer) {
     try {
@@ -93,14 +124,9 @@ class turn_tls_tunnel {
         const auto addresses = co_await peer->resolver.async_resolve(host_, std::to_string(port_), boost::asio::use_awaitable);
         co_await boost::asio::async_connect(peer->remote.next_layer(), addresses, boost::asio::use_awaitable);
       }
-      if (!SSL_set_tlsext_host_name(peer->remote.native_handle(), host_.c_str()))
-        throw std::runtime_error("Could not set TURN server TLS name");
-      peer->remote.set_verify_mode(boost::asio::ssl::verify_peer);
-      peer->remote.set_verify_callback(net::peer_verification{host_});
-      co_await peer->remote.async_handshake(boost::asio::ssl::stream_base::client, boost::asio::use_awaitable);
-      peer->deadline.cancel();
-      boost::asio::co_spawn(io_, upload(peer), boost::asio::detached);
-      co_await download(peer);
+      co_await std::visit(spl::overloaded{[&](over::tls) { return this->secured(peer); },
+                                          [&](over::plain) { return this->piped(peer, plain_remote{}); }},
+                          over_);
     } catch (const std::exception&) { peer->close(); }
   }
   // SOCKS5 (RFC 1928, 1929): no authentication, or a name and a password
@@ -194,6 +220,7 @@ class turn_tls_tunnel {
   std::string host_;
   std::uint16_t port_;
   std::optional<through> proxy_;
+  std::variant<over::tls, over::plain> over_;
   boost::asio::io_context io_;
   net::tls tls_;
   tcp::acceptor listener_;

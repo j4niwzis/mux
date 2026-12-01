@@ -10,6 +10,7 @@ import std;
 import splice;
 import mux.composition;
 import mux.core;
+import mux.config;
 import mux.ui;
 import mux.calls.media;
 import mux.platform.permissions;
@@ -250,8 +251,29 @@ class part {
       servers.push_back(mux::calls::ice_server{.kind = mux::calls::relay::stun{}, .host = "turn.matrix.org", .port = 3478});
       mux::log_line(current_->in.account.address, std::format("call {}: no relay from the homeserver; turn.matrix.org asked", current_->id));
     }
+    // The account's proxy, as its own connection goes: the call through it
+    // too, never around it. Named and gone: no call, as no connection.
+    std::optional<mux::calls::call_proxy> proxy;
+    if (const auto* saved = s_->kept->settings_of(current_->in.account.address))
+      if (const auto& named = mux::config::proxy_of(*saved)) {
+        const auto proxies = s_->kept->proxies();
+        const auto* via = mux::config::find_proxy(proxies, named);
+        if (!via) {
+          this->signal(call_said_t{call_said::hangup{call_end::failed{}}});
+          this->end(std::format("No call: the account's proxy \"{}\" is gone.", *named));
+          return;
+        }
+        proxy = mux::calls::call_proxy{
+            .way = spl::visit(spl::overloaded{[](mux::config::proxy_kind::socks5) { return mux::calls::proxy_way_t{mux::calls::proxy_way::socks5{}}; },
+                                              [](mux::config::proxy_kind::http) { return mux::calls::proxy_way_t{mux::calls::proxy_way::http{}}; }},
+                              via->kind),
+            .host = via->host,
+            .port = static_cast<std::uint16_t>(via->port),
+            .username = via->username,
+            .password = via->password};
+      }
     try {
-      current_->media = std::make_unique<session>(servers, mux::calls::connect_choice{.relay_only = !chosen.peer_to_peer}, *s_->wake);
+      current_->media = std::make_unique<session>(servers, mux::calls::connect_choice{.relay_only = !chosen.peer_to_peer, .proxy = proxy}, *s_->wake);
     } catch (const std::exception& failed) {
       this->signal(call_said_t{call_said::hangup{call_end::failed{}}});
       this->end(std::string("Call setup failed: ") + failed.what());

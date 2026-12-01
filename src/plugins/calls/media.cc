@@ -71,10 +71,34 @@ class media_session {
     // other side never learns this one's.
     if (choice.relay_only)
       config.iceTransportPolicy = rtc::TransportPolicy::Relay;
+    // Through the account's proxy: nothing straight -- no STUN, no UDP, no
+    // address of this machine's offered -- only a relay over TCP (libnice
+    // reaching it through the proxy) or TLS (the tunnel reaching it so).
+    // None such given: no call, rather than one around the proxy.
+    std::vector<ice_server> usable = servers;
+    if (choice.proxy) {
+      proxy_ = through_of(*choice.proxy);
+      std::erase_if(usable, [](const ice_server& one) {
+        return spl::visit(spl::overloaded{[](relay::turn_tcp) { return false; }, [](relay::turn_tls) { return false; },
+                                          [](const auto&) { return true; }},
+                          one.kind);
+      });
+      if (usable.empty())
+        throw std::runtime_error("calls go through the account's proxy, and the homeserver offers no relay over TCP or TLS to reach through it");
+      config.iceTransportPolicy = rtc::TransportPolicy::Relay;
+      config.proxyServer = rtc::ProxyServer(spl::visit(spl::overloaded{[](proxy_way::socks5) { return rtc::ProxyServer::Type::Socks5; },
+                                                                       [](proxy_way::http) { return rtc::ProxyServer::Type::Http; }},
+                                                       choice.proxy->way),
+                                            choice.proxy->host, choice.proxy->port);
+      if (choice.proxy->username) {
+        config.proxyServer->username = *choice.proxy->username;
+        config.proxyServer->password = choice.proxy->password.value_or("");
+      }
+    }
     // Signalling owns negotiation: adding the track must not send an offer
     // before the call controller requests one.
     config.disableAutoNegotiation = true;
-    config.iceServers = servers | std::views::transform([this](const ice_server& one) { return server_of(one); }) | std::ranges::to<std::vector>();
+    config.iceServers = usable | std::views::transform([this](const ice_server& one) { return server_of(one); }) | std::ranges::to<std::vector>();
     pc_ = std::make_unique<rtc::PeerConnection>(config);
     callbacks_->owner = this;
     pc_->onLocalDescription([state = callbacks_](rtc::Description given) {
@@ -277,13 +301,24 @@ class media_session {
               return rtc::IceServer(one.host, one.port, one.username, one.password, rtc::IceServer::RelayType::TurnTcp);
             },
             [&](relay::turn_tls) {
-              auto tunnel = std::make_unique<turn_tls_tunnel>(one.host, one.port);
+              auto tunnel = std::make_unique<turn_tls_tunnel>(one.host, one.port, proxy_);
               const auto port = tunnel->port();
               tunnels_.push_back(std::move(tunnel));
               return rtc::IceServer("127.0.0.1", port, one.username, one.password, rtc::IceServer::RelayType::TurnTcp);
             }},
         one.kind);
   }
+  // The account's proxy, as the TLS tunnel takes it.
+  static through through_of(const call_proxy& one) {
+    return through{.way = spl::visit(spl::overloaded{[](proxy_way::socks5) { return decltype(through::way){via::socks5{}}; },
+                                                     [](proxy_way::http) { return decltype(through::way){via::http{}}; }},
+                                     one.way),
+                   .host = one.host,
+                   .port = one.port,
+                   .username = one.username,
+                   .password = one.password};
+  }
+  std::optional<through> proxy_;
   static sdp_kind_t kind_of(rtc::Description::Type type) {
     return type == rtc::Description::Type::Answer ? sdp_kind_t{sdp_kind::answer{}} : sdp_kind_t{sdp_kind::offer{}};
   }

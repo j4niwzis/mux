@@ -114,6 +114,10 @@ inline constexpr bool kAvailable = true;
 template <class Wake> class media_session {
 public:
   media_session(const std::vector<ice_server> &servers, connect_choice choice, Wake) : id_(++browser::next) {
+    // The browser's connection cannot be put through the account's proxy:
+    // no call, rather than one around it.
+    if (choice.proxy)
+      throw std::runtime_error("calls cannot go through the account's proxy in the browser");
     browser::boxes.try_emplace(id_);
     mux_web_call_create(id_, choice.relay_only ? 1 : 0);
     for (const auto &server : servers) {

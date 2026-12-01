@@ -24,8 +24,24 @@ struct turn_tls {};
 using relay_t = spl::variant<relay::stun, relay::turn_udp, relay::turn_tcp, relay::turn_tls>;
 // How a call may connect, as the user chose (Element's two switches):
 // straight between the two ends, or through a relay only.
+// The proxy a call goes through, where its account has one: SOCKS5 or
+// HTTP CONNECT, as the account's own connection does. With one, nothing of
+// the call goes straight: only a relay over TCP or TLS, reached through it.
+namespace proxy_way {
+struct socks5 {};
+struct http {};
+}  // namespace proxy_way
+using proxy_way_t = spl::variant<proxy_way::socks5, proxy_way::http>;
+struct call_proxy {
+  proxy_way_t way = proxy_way::socks5{};
+  std::string host;
+  std::uint16_t port = 1080;
+  std::optional<std::string> username;
+  std::optional<std::string> password;
+};
 struct connect_choice {
   bool relay_only = false;
+  std::optional<call_proxy> proxy{};
 };
 struct ice_server {
   relay_t kind;

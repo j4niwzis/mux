@@ -12,10 +12,24 @@ import std;
 import mux.net;
 
 export namespace mux::calls {
+
+// What the tunnel reaches its server through, where it is not straight:
+// SOCKS5 (the server's name resolved by the proxy) or HTTP CONNECT.
+namespace via {
+struct socks5 {};
+struct http {};
+}  // namespace via
+struct through {
+  std::variant<via::socks5, via::http> way;
+  std::string host;
+  std::uint16_t port = 1080;
+  std::optional<std::string> username;
+  std::optional<std::string> password;
+};
 class turn_tls_tunnel {
  public:
-  turn_tls_tunnel(std::string host, std::uint16_t port)
-      : host_(std::move(host)), port_(port), tls_(net::client_tls()),
+  turn_tls_tunnel(std::string host, std::uint16_t port, std::optional<through> proxy = std::nullopt)
+      : host_(std::move(host)), port_(port), proxy_(std::move(proxy)), tls_(net::client_tls()),
         listener_(io_, {boost::asio::ip::address_v4::loopback(), 0}) {
     local_port_ = listener_.local_endpoint().port();
     boost::asio::co_spawn(io_, accept(), boost::asio::detached);
@@ -69,8 +83,16 @@ class turn_tls_tunnel {
     try {
       peer->deadline.expires_after(std::chrono::seconds(15));
       peer->deadline.async_wait([peer](boost::system::error_code error) { if (!error) peer->close(); });
-      const auto addresses = co_await peer->resolver.async_resolve(host_, std::to_string(port_), boost::asio::use_awaitable);
-      co_await boost::asio::async_connect(peer->remote.next_layer(), addresses, boost::asio::use_awaitable);
+      // Through the account's proxy where it has one -- the proxy reached,
+      // and asked for the server by its name -- never straight to it.
+      if (proxy_) {
+        const auto addresses = co_await peer->resolver.async_resolve(proxy_->host, std::to_string(proxy_->port), boost::asio::use_awaitable);
+        co_await boost::asio::async_connect(peer->remote.next_layer(), addresses, boost::asio::use_awaitable);
+        co_await std::visit([&](auto way) { return this->ask_proxy(peer->remote.next_layer(), way); }, proxy_->way);
+      } else {
+        const auto addresses = co_await peer->resolver.async_resolve(host_, std::to_string(port_), boost::asio::use_awaitable);
+        co_await boost::asio::async_connect(peer->remote.next_layer(), addresses, boost::asio::use_awaitable);
+      }
       if (!SSL_set_tlsext_host_name(peer->remote.native_handle(), host_.c_str()))
         throw std::runtime_error("Could not set TURN server TLS name");
       peer->remote.set_verify_mode(boost::asio::ssl::verify_peer);
@@ -80,6 +102,85 @@ class turn_tls_tunnel {
       boost::asio::co_spawn(io_, upload(peer), boost::asio::detached);
       co_await download(peer);
     } catch (const std::exception&) { peer->close(); }
+  }
+  // SOCKS5 (RFC 1928, 1929): no authentication, or a name and a password
+  // where it has them; then CONNECT to the server by its name.
+  boost::asio::awaitable<void> ask_proxy(tcp::socket& socket, via::socks5) {
+    const bool named = proxy_->username.has_value();
+    const std::vector<unsigned char> hello = named ? std::vector<unsigned char>{5, 2, 0, 2} : std::vector<unsigned char>{5, 1, 0};
+    co_await boost::asio::async_write(socket, boost::asio::buffer(hello), boost::asio::use_awaitable);
+    std::array<unsigned char, 2> chosen{};
+    co_await boost::asio::async_read(socket, boost::asio::buffer(chosen), boost::asio::use_awaitable);
+    if (chosen[0] != 5 || (chosen[1] != 0 && chosen[1] != 2))
+      throw std::runtime_error("the proxy refused every way in");
+    if (chosen[1] == 2) {
+      const std::string& user = *proxy_->username;
+      const std::string pass = proxy_->password.value_or("");
+      if (user.size() > 255 || pass.size() > 255)
+        throw std::runtime_error("the proxy's name or password is too long");
+      std::vector<unsigned char> login{1, static_cast<unsigned char>(user.size())};
+      login.append_range(user | std::views::transform([](char c) { return static_cast<unsigned char>(c); }));
+      login.push_back(static_cast<unsigned char>(pass.size()));
+      login.append_range(pass | std::views::transform([](char c) { return static_cast<unsigned char>(c); }));
+      co_await boost::asio::async_write(socket, boost::asio::buffer(login), boost::asio::use_awaitable);
+      std::array<unsigned char, 2> answer{};
+      co_await boost::asio::async_read(socket, boost::asio::buffer(answer), boost::asio::use_awaitable);
+      if (answer[1] != 0)
+        throw std::runtime_error("the proxy refused its name and password");
+    }
+    if (host_.size() > 255)
+      throw std::runtime_error("the relay's name is too long for SOCKS5");
+    std::vector<unsigned char> ask{5, 1, 0, 3, static_cast<unsigned char>(host_.size())};
+    ask.append_range(host_ | std::views::transform([](char c) { return static_cast<unsigned char>(c); }));
+    ask.push_back(static_cast<unsigned char>(port_ >> 8));
+    ask.push_back(static_cast<unsigned char>(port_ & 0xff));
+    co_await boost::asio::async_write(socket, boost::asio::buffer(ask), boost::asio::use_awaitable);
+    std::array<unsigned char, 4> head{};
+    co_await boost::asio::async_read(socket, boost::asio::buffer(head), boost::asio::use_awaitable);
+    if (head[0] != 5 || head[1] != 0)
+      throw std::runtime_error("the proxy did not reach the relay");
+    // The address it bound, to be read past: IPv4, a name, or IPv6; and a port.
+    std::size_t rest = 2;
+    if (head[3] == 1)
+      rest += 4;
+    else if (head[3] == 4)
+      rest += 16;
+    else {
+      std::array<unsigned char, 1> length{};
+      co_await boost::asio::async_read(socket, boost::asio::buffer(length), boost::asio::use_awaitable);
+      rest += length[0];
+    }
+    std::vector<unsigned char> past(rest);
+    co_await boost::asio::async_read(socket, boost::asio::buffer(past), boost::asio::use_awaitable);
+  }
+  // HTTP CONNECT, with Basic authorization where it has a name.
+  boost::asio::awaitable<void> ask_proxy(tcp::socket& socket, via::http) {
+    const std::string target = std::format("{}:{}", host_, port_);
+    std::string ask = std::format("CONNECT {} HTTP/1.1\r\nHost: {}\r\n", target, target);
+    if (proxy_->username)
+      ask += std::format("Proxy-Authorization: Basic {}\r\n", base64(*proxy_->username + ":" + proxy_->password.value_or("")));
+    ask += "\r\n";
+    co_await boost::asio::async_write(socket, boost::asio::buffer(ask), boost::asio::use_awaitable);
+    boost::asio::streambuf answer;
+    co_await boost::asio::async_read_until(socket, answer, "\r\n\r\n", boost::asio::use_awaitable);
+    std::string head(boost::asio::buffers_begin(answer.data()), boost::asio::buffers_end(answer.data()));
+    const auto line_end = head.find("\r\n");
+    const std::string status = head.substr(0, line_end);
+    if (status.size() < 12 || status.substr(9, 3) != "200")
+      throw std::runtime_error("the proxy did not reach the relay: " + status);
+  }
+  [[nodiscard]] static std::string base64(std::string_view text) {
+    static constexpr std::string_view kAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    for (std::size_t i = 0; i < text.size(); i += 3) {
+      const std::size_t left = std::min<std::size_t>(3, text.size() - i);
+      std::uint32_t chunk = 0;
+      for (std::size_t j = 0; j < 3; ++j)
+        chunk = (chunk << 8) | (j < left ? static_cast<unsigned char>(text[i + j]) : 0u);
+      for (std::size_t j = 0; j < 4; ++j)
+        out.push_back(j <= left ? kAlphabet[(chunk >> (18 - 6 * j)) & 0x3f] : '=');
+    }
+    return out;
   }
   boost::asio::awaitable<void> accept() {
     try {
@@ -92,6 +193,7 @@ class turn_tls_tunnel {
   }
   std::string host_;
   std::uint16_t port_;
+  std::optional<through> proxy_;
   boost::asio::io_context io_;
   net::tls tls_;
   tcp::acceptor listener_;

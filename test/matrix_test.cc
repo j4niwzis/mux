@@ -301,6 +301,77 @@ TEST(Matrix, AgainstAHomeserverOverTls) {
   EXPECT_TRUE(put);
 }
 
+// A sync answered by a proxy's 502 -- a page of HTML, no Matrix error in
+// it: "Reconnecting" says why (its status: it said nothing, "Reconnecting: "),
+// and is taken back by the sync that works after it (it stayed up where the
+// back-off had gone back to a second).
+TEST(Matrix, AFailedSyncSaysWhyAndIsTakenBackOnceASyncWorks) {
+  const auto certificate = mux::test::self_signed();
+  mux::net::loop running;
+  auto server_tls = mux::net::server_tls(certificate.certificate_pem, certificate.key_pem);
+  auto client_tls = mux::net::client_tls();
+  mux::net::trust(client_tls, certificate.certificate_pem);
+  mux::net::listener listening(running);
+  recorder seen{.running = &running, .sent = true};
+  int syncs = 0;
+  running.spawn([&] {
+    for (;;) {
+      auto socket = listening.accept();
+      auto wire = std::make_shared<mux::net::stream>(running, server_tls, std::move(socket));
+      running.spawn([&, wire] {
+        if (!wire->accept_tls())
+          return;
+        std::string pending;
+        for (auto it = wire->input().begin(); it != std::default_sentinel; ++it) {
+          pending += *it;
+          while (auto one = take(pending)) {
+            std::string reply = answer("{}");
+            if (one->target.starts_with("/_matrix/client/v3/login")) {
+              reply = answer(login);
+            } else if (one->target.starts_with("/_matrix/client/v3/sync")) {
+              ++syncs;
+              if (one->target.find("since=") == std::string::npos) {
+                reply = answer(first_sync);
+              } else if (syncs == 2) {
+                const std::string page = "<html><body>Bad Gateway</body></html>";
+                reply = "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/html\r\nContent-Length: " + std::to_string(page.size()) +
+                        "\r\n\r\n" + page;
+              } else {
+                reply = answer(R"({"next_batch":"s)" + std::to_string(syncs) + R"("})");
+                if (syncs >= 4)
+                  seen.account->stop();
+              }
+            }
+            wire->write(reply);
+            wire->flush();
+          }
+        }
+      });
+    }
+  });
+  mux::vault::vault vault;
+  mux::proto::matrix::client::settings how{.user_id = "@a:x.org",
+                            .password = "pw",
+                            .homeserver = "https://127.0.0.1:" + std::to_string(listening.port()),
+                            .sync_timeout = std::chrono::milliseconds(0),
+                            .vault = &vault};
+  seen.account.emplace(running, client_tls, how, sink{&seen});
+  seen.account->start();
+  running.run();
+  const auto& states = seen.states;
+  const auto troubled = std::ranges::find_if(states, [](const mux::connection_t& state) {
+    return spl::visit(spl::overloaded{[](const mux::connection::connecting& now) { return now.reason.has_value(); },
+                                      [](const auto&) { return false; }},
+                      state);
+  });
+  ASSERT_NE(troubled, states.end());
+  const std::string why = spl::visit(spl::overloaded{[](const mux::connection::connecting& now) { return now.reason.value_or(""); },
+                                                     [](const auto&) { return std::string(); }},
+                                     *troubled);
+  EXPECT_NE(why.find("502"), std::string::npos) << why;
+  EXPECT_NE(std::find(std::next(troubled), states.end(), mux::connection_t{mux::connection::online{}}), states.end());
+}
+
 TEST(Matrix, SharedAccountPacksReuseStorageUntilTheirContentChanges) {
   const auto certificate = mux::test::self_signed();
   mux::net::loop running;

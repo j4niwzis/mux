@@ -378,7 +378,55 @@ class vault {
   [[nodiscard]] std::optional<std::string> read_file(const std::filesystem::path& path, migrating) const {
     return this->read_whole(path, true);
   }
+  // Read and opened without the lock, with the keys as they are now: the
+  // lock held through the file's read and its opening, every read of every
+  // thread -- the window's opening a chat, a worker paging history back --
+  // waited on one another and on the network writing the E2EE store, and on
+  // a slow board the window stood still meanwhile. Where that fails -- a
+  // re-seal under way, the file sealed anew under a key not taken yet -- read
+  // again under the lock, as before.
   [[nodiscard]] std::optional<std::string> read_whole(const std::filesystem::path& path, bool plain_too) const {
+    if (auto quick = this->read_whole_unlocked(path, plain_too, this->opening_now()))
+      return quick;
+    const std::scoped_lock held(lock_);
+    return this->read_whole_unlocked(path, plain_too, this->opening_now());
+  }
+  // The keys a read opens with, and whether a re-seal is under way: taken
+  // under the lock, used without it.
+  struct opening {
+    std::optional<key_t> key, previous;
+    bool resealing = false;
+  };
+  [[nodiscard]] opening opening_now() const {
+    const std::scoped_lock held(lock_);
+    return {key_, previous_, resealing_};
+  }
+  template <class Sealed>
+  [[nodiscard]] static std::optional<std::vector<std::uint8_t>> opened_with(const opening& keys, Sealed&& sealed, std::string_view bound) {
+    if (auto opened = detail::open(*keys.key, sealed, bound))
+      return opened;
+    if (keys.previous)
+      return detail::open(*keys.previous, sealed, bound);
+    return std::nullopt;
+  }
+  [[nodiscard]] std::optional<std::string> read_whole_unlocked(const std::filesystem::path& path, bool plain_too, const opening& keys) const {
+    auto text_read = spl::bytes::file_text(path);
+    if (!text_read)
+      return std::nullopt;
+    std::string text = std::move(*text_read);
+    if (!text.starts_with(detail::kMagic)) {
+      if (keys.key && !plain_too && !keys.resealing && !text.empty())
+        return std::nullopt;
+      return text;
+    }
+    if (!keys.key)
+      return std::nullopt;
+    auto opened = opened_with(keys, spl::bytes::of(text) | std::views::drop(detail::kMagic.size()), detail::bound_of(path));
+    if (!opened)
+      return std::nullopt;
+    return spl::bytes::text_of(*opened);
+  }
+  [[nodiscard]] std::optional<std::string> read_whole_locked(const std::filesystem::path& path, bool plain_too) const {
     const std::scoped_lock held(lock_);
     auto text_read = spl::bytes::file_text(path);
     if (!text_read)
@@ -446,8 +494,35 @@ class vault {
   [[nodiscard]] std::optional<std::string> open_line(std::string_view line, const std::filesystem::path& path, migrating) const {
     return this->open_one(line, path, true);
   }
+  // Opened without the lock, as a whole file is read (read_whole): a big
+  // chat's file is thousands of lines, each opened under the lock, every
+  // other read and write of the program waiting through all of them. Where
+  // it does not open, again under the lock.
   [[nodiscard]] std::optional<std::string> open_one(std::string_view line, const std::filesystem::path& path,
                                                     bool plain_too) const {
+    if (auto quick = this->open_one_with(line, path, plain_too, this->opening_now()))
+      return quick;
+    return this->open_one_locked(line, path, plain_too);
+  }
+  [[nodiscard]] std::optional<std::string> open_one_with(std::string_view line, const std::filesystem::path& path, bool plain_too,
+                                                         const opening& keys) const {
+    if (!line.starts_with(detail::kLinePrefix)) {
+      if (keys.key && !plain_too && !keys.resealing)
+        return std::nullopt;
+      return std::string(line);
+    }
+    if (!keys.key)
+      return std::nullopt;
+    const auto bytes = detail::from_base64(line.substr(detail::kLinePrefix.size()));
+    if (!bytes)
+      return std::nullopt;
+    auto opened = opened_with(keys, *bytes, detail::bound_of(path));
+    if (!opened)
+      return std::nullopt;
+    return std::string(opened->begin(), opened->end());
+  }
+  [[nodiscard]] std::optional<std::string> open_one_locked(std::string_view line, const std::filesystem::path& path,
+                                                           bool plain_too) const {
     const std::scoped_lock held(lock_);
     if (!line.starts_with(detail::kLinePrefix)) {
       if (key_ && !plain_too && !resealing_)

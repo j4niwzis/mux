@@ -27,6 +27,39 @@ class history_part {
  public:
   explicit history_part(services& shared) : s_(&shared) {}
 
+  // A chat's reads and each plugin's part, read with its batch (prefetch).
+  struct prefetched {
+    message_store::reads reads;
+    std::map<std::string, std::optional<std::string>> parts;
+  };
+  // What a batch of changes will restore (restore_reads), read before it is
+  // taken -- every chat's reads and each plugin's part, opened at once on
+  // every core. Read one by one as each chat's first change came, they were
+  // the UI thread's, each a file opened through the vault: at a start, a
+  // whole account's rooms in a row, every change of the first sync slower
+  // for it on a slow board.
+  void prefetch(const std::vector<mux::change_t>& changes) {
+    if (s_->demo())
+      return;
+    const auto restored_by = [](const mux::change_t& one) -> std::optional<mux::conversation_id> {
+      return spl::visit(spl::overloaded{[](const mux::change::conversation_updated& c) { return std::optional(c.id); },
+                                        [](const mux::change::read_marker& c) { return std::optional(c.in); },
+                                        [](const auto&) { return std::optional<mux::conversation_id>(); }},
+                        one);
+    };
+    const auto ids = changes | std::views::transform(restored_by) | std::views::filter([&](const auto& id) {
+                       return id && !reads_restored_.contains(*id) && !prefetched_.contains(*id);
+                     }) | std::views::transform([](const auto& id) { return *id; }) | std::ranges::to<std::set>() |
+                     std::ranges::to<std::vector>();
+    std::vector<prefetched> read(ids.size());
+    s_->work->each(ids.size(), [&](std::size_t i) {
+      read[i].reads = s_->store->read_reads(ids[i]);
+      this->prefetch_parts(ids[i], read[i], mux::composition::providers<mux::contract::chat_kept, mux::enabled_plugins>{});
+    });
+    for (auto [id, one] : std::views::zip(ids, read))
+      prefetched_.insert_or_assign(id, std::move(one));
+  }
+
   // Restore once before server receipts can replace the local marker.
   void restore_reads(const mux::conversation_id& in) {
     if (s_->demo() || reads_restored_.contains(in))
@@ -35,11 +68,17 @@ class history_part {
     if (!chat)
       return;
     reads_restored_.insert(in);
-    auto saved = s_->store->read_reads(in);
+    // Read already with its batch (prefetch), else now.
+    std::optional<prefetched> ready;
+    if (const auto found = prefetched_.find(in); found != prefetched_.end()) {
+      ready = std::move(found->second);
+      prefetched_.erase(found);
+    }
+    auto saved = ready ? std::move(ready->reads) : s_->store->read_reads(in);
     const bool restore_me = !chat->read_up_to && saved.me.has_value();
     if (restore_me)
       s_->model->read_up_to(in, *saved.me);
-    this->restore_parts(in, mux::composition::providers<mux::contract::chat_kept, mux::enabled_plugins>{});
+    this->restore_parts(in, ready ? &*ready : nullptr, mux::composition::providers<mux::contract::chat_kept, mux::enabled_plugins>{});
   }
 
   void before(const mux::change_t& one) {
@@ -51,13 +90,14 @@ class history_part {
   // Each plugin's part of a chat kept on disk (contract::chat_kept): put back
   // as its change, as the chat is first opened.
   template <class... Features>
-  void restore_parts(const mux::conversation_id& in, mux::plugin_list<Features...>) {
-    (this->template restore_part<Features>(in), ...);
+  void restore_parts(const mux::conversation_id& in, const prefetched* ready, mux::plugin_list<Features...>) {
+    (this->template restore_part<Features>(in, ready), ...);
   }
   template <class Feature>
-  void restore_part(const mux::conversation_id& in) {
+  void restore_part(const mux::conversation_id& in, const prefetched* ready) {
     using kept_t = typename decltype(chat_kept_type(mux::contract::chat_kept{}, mux::type_tag<Feature>{}))::type;
-    const auto text = s_->store->read_part(in, Feature::name);
+    const auto read_before = ready ? ready->parts.find(std::string(Feature::name)) : decltype(ready->parts)::const_iterator{};
+    const auto text = ready && read_before != ready->parts.end() ? read_before->second : s_->store->read_part(in, Feature::name);
     if (!text)
       return;
     auto saved = knot::try_read<kept_t>(std::string_view(*text));
@@ -337,6 +377,11 @@ class history_part {
   }
 
  private:
+  std::map<mux::conversation_id, prefetched> prefetched_;
+  template <class... Features>
+  void prefetch_parts(const mux::conversation_id& in, prefetched& into, mux::plugin_list<Features...>) const {
+    (into.parts.insert_or_assign(std::string(Features::name), s_->store->read_part(in, Features::name)), ...);
+  }
   // A chat's gaps, read from its file the first time.
   message_store::gaps_t& gaps_of(const mux::conversation_id& in) {
     auto found = gaps_.find(in);

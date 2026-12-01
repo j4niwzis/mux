@@ -37,6 +37,9 @@ void app::woken() {
   // What the workers made, put where it goes: on this, the UI's thread.
   work.finish();
   auto taken = box->take();
+  // What the chats these change will restore from the disk: read now, at
+  // once, on every core (paging.prefetch).
+  paging.prefetch(taken);
   surge_.came += taken.size();
   // A wake bringing many at once said, with how many wait already.
   if (taken.size() >= 200)

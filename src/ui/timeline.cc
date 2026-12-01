@@ -368,9 +368,14 @@ struct locate_in_row {
 inline constexpr auto selecting = [](const message_marks& marks) { return !marks.selected.empty(); };
 // A builder: built where the program's rules are known -- the chat's column,
 // the threads' panel built where it is put -- its rows then built under them.
+// PLANE: the theme's colours, for the messages drawn into a plane of the
+// host's where it gives one (the display engine's layers on the system on
+// seL4): drawn there once, on the theme's chat colour, and scrolled by the
+// display engine -- not the window drawn again at every step. The wallpaper
+// is not behind them there; elsewhere nothing changes.
 template <class Want, class Tag>
-auto timeline_list() {
-  return skiff::compose::Builder{[]<class Rules>(const Rules& rules) {
+auto timeline_list(const palette* plane = nullptr) {
+  return skiff::compose::Builder{[plane]<class Rules>(const Rules& rules) {
     namespace c = skiff::compose;
     // Its rows built under the rules it is built under: each row a builder
     // (its bubble a piece), made into a row as the list makes it.
@@ -379,6 +384,8 @@ auto timeline_list() {
     auto list = c::WindowFrom<timeline_rows, chats_model, std::string, bubble_facts, row_t, maker, locate_in_row, Tag>(
         maker{make_bubble_row{}, rules});
     list.setCopiesOnScroll(false);
+    if (plane)
+      list.setUsesLayer(true, &plane->chat);  // read as it is drawn: the theme may change
     // The window filling the box spanned_for puts it in: a scroll view has no
     // size of its own, and said none it was laid out 0 by 0 -- its rows made,
     // every one 0 wide, and the chat empty.
@@ -465,7 +472,7 @@ MUX_INLINE_IN_RELEASE auto chat_area(const ui_needs& n) {
       },
       std::move(backdrop));
   auto list = c::projected<chat_ways>([](const chat_ways& now) { return now.back_here || now.detached; },
-      c::with_way_down(c::vbox(0.0f) | c::fill_x | c::fill_y, timeline_list<chat_told, chat_list_tag>(), list_corner(*n.colours),
+      c::with_way_down(c::vbox(0.0f) | c::fill_x | c::fill_y, timeline_list<chat_told, chat_list_tag>(n.colours), list_corner(*n.colours),
                        [](bool wanted, std::size_t unseen) { return request::way_down{wanted, unseen}; }));
   auto loading = c::shown_for<chat_ways>([](const chat_ways& now) { return now.loading; },
       c::styled({.place = scene::anchor::kCentre}, widgets::RadialLoader<stop_jump_act>(44.0f, {})));

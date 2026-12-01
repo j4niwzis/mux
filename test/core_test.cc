@@ -318,6 +318,24 @@ TEST(Model, AChatUpdateThatSaysNothingNewLeavesTheChatAlone) {
   EXPECT_EQ(kept.find(with_juliet)->name, "Juliet Capulet");
 }
 
+// A read position not past the one kept -- the same receipt again, or an
+// older one -- leaves the chat alone; one past it moves it on.
+TEST(Model, AReadPositionNotPastTheOneKeptLeavesTheChatAlone) {
+  model kept;
+  kept.apply(change::message_added{said("1", "one")});
+  kept.apply(change::message_added{said("2", "two")});
+  kept.apply(change::read_marker{with_juliet, "2"});
+  const auto at = [&] { return kept.find(with_juliet)->timeline_revision; };
+  const std::uint64_t read = at();
+  kept.apply(change::read_marker{with_juliet, "2"});
+  kept.apply(change::read_marker{with_juliet, "1"});
+  EXPECT_EQ(at(), read);
+  EXPECT_EQ(kept.find(with_juliet)->read_up_to, std::optional<std::string>("2"));
+  kept.apply(change::message_added{said("3", "three")});
+  kept.apply(change::read_marker{with_juliet, "3"});
+  EXPECT_EQ(kept.find(with_juliet)->read_up_to, std::optional<std::string>("3"));
+}
+
 // A window of history opened away from the newest: what is live comes
 // only as the latest, until paging forward meets the newest.
 TEST(Model, AWindowAwayFromTheNewest) {

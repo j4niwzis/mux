@@ -586,6 +586,12 @@ void account<Sink>::run() {
   auto saved_at = std::chrono::steady_clock::now();
 
   std::chrono::seconds backoff(1);
+  // Whether "Reconnecting" was said and not taken back yet. Taken back by the
+  // back-off's length, it stayed up for good where the machine woke during
+  // the wait: the back-off went back to a second, and the sync that worked
+  // after looked like one that had never failed (a tester's, the banner left
+  // up over a connection that was fine).
+  bool troubled = false;
   while (!stopping_) {
     // MSC4186 has no presence extension. A room-free classic sync supplies
     // a presence snapshot. Never advance its cursor: /sync also carries
@@ -691,6 +697,7 @@ void account<Sink>::run() {
       }
       log(id_, "{} failed: {}; trying again", state_.since ? "sync" : "the first sync", why.said());
       say(connection::connecting{why.said()});
+      troubled = true;
       const auto wait = why.server && why.server->retry_after_ms
                             ? std::chrono::milliseconds(*why.server->retry_after_ms)
                             : std::chrono::duration_cast<std::chrono::milliseconds>(backoff);
@@ -705,8 +712,8 @@ void account<Sink>::run() {
         backoff = std::min(backoff * 2, std::chrono::seconds(60));
       continue;
     }
-    if (backoff != std::chrono::seconds(1)) {
-      backoff = std::chrono::seconds(1);
+    backoff = std::chrono::seconds(1);
+    if (std::exchange(troubled, false)) {
       log(id_, "syncing again");
       say(connection::online{});
     }

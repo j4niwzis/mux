@@ -37,11 +37,20 @@ class looks_part {
   // the panels' look for the chat chosen, the window repainted where it
   // changes; and the background behind the window -- the chat's, else every
   // chat's. Put where they moved.
+  // Asked at every frame, twice, and at every refresh: worked out again only
+  // where what it reads moved -- the settings, the chat chosen, the chat
+  // whose settings are open, the window's look. Every level's looks and the
+  // chat's in effect were worked out each time, a slow board's frames longer
+  // for it.
   void read() {
-    const mux::chat_settings reads = k_->reads();
-    const auto& history = k_->history();
     const auto& chosen = s_->showing->look<mux::ui::chat_shown>()->chosen;
     const std::optional<mux::conversation_id> managed = s_->managed();
+    read_from now{k_->state.revision(), chosen, managed, s_->looks.window};
+    if (read_from_ == now)
+      return;
+    read_from_ = std::move(now);
+    const mux::chat_settings reads = k_->reads();
+    const auto& history = k_->history();
     auto& shown = s_->looks;
     // What each level holds, and every chat's looks: the plugins' say.
     for (const mux::choice_level_t level : {mux::choice_level_t{mux::choice_level::everywhere{}}, mux::choice_level_t{mux::choice_level::account{}},
@@ -101,6 +110,14 @@ class looks_part {
   services* s_;
   kept_settings* k_;
   const mux::ui::palette* colours_;
+  // What read() last worked from.
+  struct read_from {
+    decltype(std::declval<kept_settings&>().state.revision()) kept{};
+    std::optional<mux::conversation_id> chosen, managed;
+    mux::ui::window_look_t window;
+    friend bool operator==(const read_from&, const read_from&) = default;
+  };
+  std::optional<read_from> read_from_;
 };
 
 }  // namespace mux::app

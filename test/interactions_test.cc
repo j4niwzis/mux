@@ -45,13 +45,33 @@ struct environment {
     skiff::paint::defaultFont() = nullptr;
   }
 };
-void click(auto& tree, const skia::SkRect& bounds, model& state, requests& heard) {
+// A click, and what it came to: how many presses and answers it made, for
+// a check to say when what it heard is not what it expected.
+struct clicked {
+  std::size_t pressed = 0, answered = 0;
+};
+clicked click(auto& tree, const skia::SkRect& bounds, model& state, requests& heard) {
   tree.dispatchPointer(scene::pointer::down{bounds.centerX(), bounds.centerY(), 1});
   tree.dispatchPointer(scene::pointer::up{bounds.centerX(), bounds.centerY(), 1});
-  for (const auto& path : std::exchange(scene::hostWork().pressed, {}))
+  clicked made;
+  for (const auto& path : std::exchange(scene::hostWork().pressed, {})) {
+    ++made.pressed;
     skiff::bind::press(tree.root(), state, path, &heard);
-  for (const auto& answer : std::exchange(scene::hostWork().answers, {}))
+  }
+  for (const auto& answer : std::exchange(scene::hostWork().answers, {})) {
+    ++made.answered;
     skiff::bind::answer(tree.root(), state, answer, &heard);
+  }
+  return made;
+}
+// The labels the tree says, in view, for a check that failed to say.
+std::string labels_of(auto& tree) {
+  std::string out;
+  for (const auto& one : tree.semanticsTree())
+    if (!one.fLabel.empty() && !one.fBounds.isEmpty())
+      out += std::format("[{} {:.0f},{:.0f} {:.0f}x{:.0f}] ", one.fLabel, one.fBounds.fLeft, one.fBounds.fTop,
+                         one.fBounds.width(), one.fBounds.height());
+  return out;
 }
 std::optional<skia::SkRect> button(auto& tree, std::string_view label) {
   for (const auto& one : tree.semanticsTree())
@@ -111,7 +131,9 @@ TEST(Interactions, TheMenuArrowOpensEmojiAndAnEmojiRequestsAReaction) {
   EXPECT_EQ(heard.closed, 0);
   EXPECT_FALSE(button(tree, "All emoji").has_value());
   const auto face = button(tree, "😀");
-  ASSERT_TRUE(face.has_value());
-  click(tree, *face, state, heard);
-  EXPECT_EQ(heard.reactions, (std::vector<std::string>{"😀"}));
+  ASSERT_TRUE(face.has_value()) << labels_of(tree);
+  const auto made = click(tree, *face, state, heard);
+  EXPECT_EQ(heard.reactions, (std::vector<std::string>{"😀"}))
+      << "pressed " << made.pressed << ", answered " << made.answered << " at " << face->centerX() << ","
+      << face->centerY() << "; " << labels_of(tree);
 }

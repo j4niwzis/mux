@@ -53,9 +53,13 @@ TEST(ProfileFields, TextInputEditsTheNestedDraftWithoutChangingTheReceivedProfil
   // The field shows what was typed; the profile as received is not changed:
   // nothing of what is shown was written.
   EXPECT_FALSE(text_box_valued(tree, "Alice").has_value());
+  std::string boxes;
+  for (const auto& one : tree.semanticsTree())
+    if (scene::isTextBox(one.fRole))
+      boxes += std::format("[{}{}] ", one.fValue, one.fFocused ? " (focused)" : "");
   EXPECT_TRUE(std::ranges::any_of(tree.semanticsTree(), [](const scene::Semantics& one) {
     return scene::isTextBox(one.fRole) && one.fValue.starts_with("Alice") && one.fValue.contains('!');
-  }));
+  })) << "the text boxes: " << boxes;
   EXPECT_EQ(shown.revision(), revision);
   skiff::paint::defaultFont() = nullptr;
 }

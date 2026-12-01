@@ -27,11 +27,13 @@ const std::string script =
     "<stream:features><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'/></stream:features>"
     "<iq type='result' id='bind_1'><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'>"
     "<jid>user@example.com/mux</jid></bind></iq>"
-    // The server's disco#info, asked first: no archive (XEP-0313).
+    // The server's disco#info, asked first: no archive (XEP-0313). Each
+    // answer to what was asked of the server comes from it: tern takes an
+    // answer only from the address asked (RFC 6120, 8.2.3).
     "<iq type='result' id='tern-1' from='example.com'><query xmlns='http://jabber.org/protocol/disco#info'>"
     "<identity category='server' type='im'/></query></iq>"
-    "<iq type='result' id='tern-2'><query xmlns='http://jabber.org/protocol/disco#items'/></iq>"
-    "<iq type='result' id='tern-3'><query xmlns='http://jabber.org/protocol/disco#info'/></iq>"
+    "<iq type='result' id='tern-2' from='example.com'><query xmlns='http://jabber.org/protocol/disco#items'/></iq>"
+    "<iq type='result' id='tern-3' from='example.com'><query xmlns='http://jabber.org/protocol/disco#info'/></iq>"
     "<iq type='result' id='tern-4'><query xmlns='jabber:iq:roster'>"
     "<item jid='nurse@example.com' subscription='both' name='Nurse'/>"
     "<item jid='romeo@example.net' subscription='both'/></query></iq>"

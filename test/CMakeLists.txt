@@ -30,6 +30,10 @@ else()
 endif()
 
 # A certificate made for a test, for the servers the tests play.
+# Every error a test unit has, not clang's first twenty: a check that
+# stopped compiling is mended in one go, not twenty at a time.
+add_compile_options($<$<COMPILE_LANG_AND_ID:CXX,Clang>:-ferror-limit=0>)
+
 add_library(mux_test_certificate)
 target_sources(mux_test_certificate
   PUBLIC FILE_SET CXX_MODULES BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR} FILES certificate.cc)

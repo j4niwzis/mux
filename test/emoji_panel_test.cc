@@ -22,6 +22,10 @@ struct shown_root {
   model::Tracked<int> nothing;
 };
 using shown_model = model::Model<shown_root, skiff::bind::NoReactions>;
+// The panel as mux makes it, and as a scene's root: described, and built
+// there (its own parts are erased outside a release build, and not reached).
+using panel_t = ui::emoji_panel_t<mux::plugins::emoji_picker::insert_emoji_into>;
+using panel_scene = decltype(scene::Scene(std::declval<panel_t>()));
 
 // Every emoji of the groups, in their order: where in the list each is.
 std::map<std::string, std::size_t> order_of(const ui::emoji_kept& kept) {
@@ -39,7 +43,7 @@ struct panel_window {
   ui::emoji_kept kept{};
   shown_model shown{shown_root{}};
   skiff::bind::Binding<shown_model> binding;
-  scene::Scene<ui::emoji_panel_t<mux::plugins::emoji_picker::insert_emoji_into>> tree;
+  panel_scene tree;
   std::map<std::string, std::size_t> order;
   double at = 0.0;
   static constexpr float kWidth = 345.0f, kHeight = 400.0f;
@@ -52,7 +56,7 @@ struct panel_window {
       frame();
   }
   ~panel_window() { skiff::paint::defaultFont() = nullptr; }
-  ui::emoji_panel_t<mux::plugins::emoji_picker::insert_emoji_into> made() { return ui::emoji_panel(colours, kept, mux::plugins::emoji_picker::insert_emoji_into{}); }
+  panel_t made() { return ui::emoji_panel(colours, kept, mux::plugins::emoji_picker::insert_emoji_into{}); }
   // A frame as the window makes one: what was pressed and answered
   // delivered, the binding refreshed, ticked, laid out, finished.
   void frame() {

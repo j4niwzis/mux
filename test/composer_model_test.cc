@@ -1,18 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The composed field follows its models without being told which bars to show.
+// The composed field follows its models without being told which bars to
+// show: what was not sent, what is answered, what is written -- each read
+// from what is shown, the chat's or a thread's. As the scene says them: the
+// field's own parts are erased outside a release build, and not reached.
 import std;
 import skia;
 import skiff.paint;
+import skiff.scene;
 import skiff.bind;
 import mux.core;
 import mux.ui.base;
 import mux.ui.messages;
+import mux.plugin.threads.ui_top;
 import skiff.model;
 import gtest;
 
 #include "gtest/gtest-macros.h"
 
 namespace {
+namespace scene = skiff::scene;
 struct composer_state {
   skia::SkFont font;
   mux::ui::palette colours;
@@ -21,6 +27,9 @@ struct composer_state {
   struct shown_root {
     skiff::model::Tracked<mux::ui::chat_shown> chat;
     skiff::model::Tracked<mux::ui::chat_compose> composing;
+    skiff::model::Tracked<mux::ui::chat_draft> writing;
+    skiff::model::Tracked<mux::ui::aside_compose> aside_composing;
+    skiff::model::Tracked<mux::ui::aside_draft> aside_writing;
   };
   skiff::model::Model<shown_root, skiff::bind::NoReactions> shown{shown_root{}};
   void show(auto part) {
@@ -33,11 +42,25 @@ struct composer_state {
   void choose(const mux::conversation_id& chat) {
     show(mux::ui::chat_shown{.chosen = chat});
   }
-  void refresh(auto& composer) {
-    skiff::bind::refresh(composer, shown);
-    skiff::bind::refresh(composer, chats.chats());
+  // A frame: what is shown and the chats refreshed into the field, laid out.
+  void frame(auto& tree) {
+    skiff::bind::refresh(tree.root(), shown);
+    skiff::bind::refresh(tree.root(), chats.chats());
+    tree.layoutIfNeeded(skia::SkRect::MakeWH(600.0f, 400.0f));
   }
 };
+// Whether the field says this, in view.
+bool says(auto& tree, std::string_view label) {
+  return std::ranges::any_of(tree.semanticsTree(), [&](const scene::Semantics& one) {
+    return one.fLabel == label && !one.fBounds.isEmpty();
+  });
+}
+// Whether its text box has this written in it, in view.
+bool writes(auto& tree, std::string_view value) {
+  return std::ranges::any_of(tree.semanticsTree(), [&](const scene::Semantics& one) {
+    return scene::isTextBox(one.fRole) && one.fValue == value && !one.fBounds.isEmpty();
+  });
+}
 
 TEST(ComposerModel, FailedMessagesFollowTheChosenChatAndTheirRemoval) {
   composer_state state;
@@ -50,20 +73,19 @@ TEST(ComposerModel, FailedMessagesFollowTheChosenChatAndTheirRemoval) {
   state.chats.apply(mux::change::message_added{mux::message{
       .in = one, .id = "unsent", .outgoing = true, .delivery = mux::delivery::failed{}}});
   state.choose(one);
-  auto composer = mux::ui::composer_bar<>(state.needs);
-  state.refresh(composer);
-  auto& unsent = std::get<2>(composer.fParts);
-  EXPECT_TRUE(unsent.visible());
+  scene::Scene tree(mux::ui::composer_bar<>(state.needs));
+  state.frame(tree);
+  EXPECT_TRUE(says(tree, "Resend all"));
   // The same room name in another account must not see the first's failure.
   state.choose(other);
-  state.refresh(composer);
-  EXPECT_FALSE(unsent.visible());
+  state.frame(tree);
+  EXPECT_FALSE(says(tree, "Resend all"));
   state.choose(one);
-  state.refresh(composer);
-  EXPECT_TRUE(unsent.visible());
+  state.frame(tree);
+  EXPECT_TRUE(says(tree, "Resend all"));
   state.chats.apply(mux::change::message_discarded{one, "unsent"});
-  state.refresh(composer);
-  EXPECT_FALSE(unsent.visible());
+  state.frame(tree);
+  EXPECT_FALSE(says(tree, "Resend all"));
 }
 
 TEST(ComposerModel, ReplyContextReadsTheShownModelAndKeepsTheDraft) {
@@ -72,44 +94,39 @@ TEST(ComposerModel, ReplyContextReadsTheShownModelAndKeepsTheDraft) {
   const mux::conversation_id chat{account, "bob@example.org"};
   state.chats.apply(mux::change::conversation_updated{.id = chat});
   state.choose(chat);
-  auto composer = mux::ui::composer_bar<>(state.needs);
-  mux::ui::set_composer_text(composer, "draft");
-  state.refresh(composer);
-  EXPECT_FALSE(mux::ui::composer_answering(composer));
+  state.show(mux::ui::chat_draft{.now = {.text = "draft"}});
+  scene::Scene tree(mux::ui::composer_bar<>(state.needs));
+  state.frame(tree);
+  EXPECT_FALSE(says(tree, "Reply to Bob"));
+  EXPECT_TRUE(writes(tree, "draft"));
   state.show(mux::ui::chat_compose{mux::ui::compose::reply{"event"},
       mux::ui::compose_context{mux::ui::icon::reply{}, "Reply to Bob", "Earlier message"}});
-  state.refresh(composer);
-  EXPECT_TRUE(mux::ui::composer_answering(composer));
-  EXPECT_EQ(mux::ui::composer_context(composer).parts.lines.parts.title.text(), "Reply to Bob");
-  EXPECT_EQ(mux::ui::composer_plain(composer), "draft");
+  state.frame(tree);
+  EXPECT_TRUE(says(tree, "Reply to Bob"));
+  EXPECT_TRUE(writes(tree, "draft"));
   state.show(mux::ui::chat_compose{});
-  state.refresh(composer);
-  EXPECT_FALSE(mux::ui::composer_answering(composer));
-  EXPECT_EQ(mux::ui::composer_plain(composer), "draft");
+  state.frame(tree);
+  EXPECT_FALSE(says(tree, "Reply to Bob"));
+  EXPECT_TRUE(writes(tree, "draft"));
 }
 
-struct thread_where {
-  using cancel = mux::ui::in_chat::cancel;
-  using submit = mux::ui::in_chat::submit;
-  using attach = mux::ui::in_chat::attach;
-  using emoji = mux::ui::in_chat::emoji;
-  using send = mux::ui::in_chat::send;
-  static constexpr auto placeholder = mux::ui::in_chat::placeholder;
-  using reads_chat = std::false_type;
-};
-TEST(ComposerModel, ThreadContextIsIndependentAndFieldAccessSurvivesAMove) {
+// A thread's field reads its own parts of what is shown -- what it answers,
+// what is written in it -- and the chat's field none of them.
+TEST(ComposerModel, AThreadsFieldReadsItsOwnPartsOfWhatIsShown) {
   composer_state state;
-  auto composer = mux::ui::composer_bar<thread_where>(state.needs);
-  mux::ui::set_composer_text(composer, "thread draft");
-  mux::ui::show_composer_context(composer,
-      mux::ui::compose_context{mux::ui::icon::reply{}, "Thread reply", "Message"});
-  auto moved = std::move(composer);
-  state.refresh(moved);
-  EXPECT_TRUE(mux::ui::composer_answering(moved));
-  EXPECT_EQ(mux::ui::composer_plain(moved), "thread draft");
-  mux::ui::set_composer_text(moved, "changed after moving");
-  EXPECT_EQ(mux::ui::composer_plain(moved), "changed after moving");
-  mux::ui::show_composer_context(moved, std::nullopt);
-  EXPECT_FALSE(mux::ui::composer_answering(moved));
+  scene::Scene thread_field(mux::ui::composer_bar<mux::plugins::threads::in_thread>(state.needs));
+  scene::Scene chat_field(mux::ui::composer_bar<>(state.needs));
+  state.show(mux::ui::aside_draft{.now = {.text = "thread draft"}});
+  state.show(mux::ui::aside_compose{mux::ui::compose_context{mux::ui::icon::reply{}, "Thread reply", "Message"}});
+  state.frame(thread_field);
+  state.frame(chat_field);
+  EXPECT_TRUE(says(thread_field, "Thread reply"));
+  EXPECT_TRUE(writes(thread_field, "thread draft"));
+  EXPECT_FALSE(says(chat_field, "Thread reply"));
+  EXPECT_FALSE(writes(chat_field, "thread draft"));
+  state.show(mux::ui::aside_compose{});
+  state.frame(thread_field);
+  EXPECT_FALSE(says(thread_field, "Thread reply"));
+  EXPECT_TRUE(writes(thread_field, "thread draft"));
 }
 }  // namespace

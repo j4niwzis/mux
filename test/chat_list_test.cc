@@ -5,6 +5,7 @@ import mux.core;
 import mux.ui;
 import splice;
 import skiff.scene;
+import skiff.paint;
 import skia;
 import gtest;
 
@@ -26,7 +27,7 @@ mux::conversation chat(std::string id) {
 
 TEST(ChatList, DraftAndInviteOverridePreviewWithoutLosingTimeOrTopic) {
   auto room = chat("precedence");
-  room.forum_topic = "General";
+  room.row_topic = "General";
   mux::ui::conversation_view view;
   view.invite = mux::invite_info{.from = "@bob:example.org", .from_name = "Bob"};
   view.draft = "draft\ntext";
@@ -54,7 +55,7 @@ TEST(ChatList, DirectMessagesHaveNoSenderPrefixAndEmptyForumsHaveNoTopicLine) {
   auto room = chat("direct");
   room.kind = mux::conversation_kind::direct{};
   EXPECT_TRUE(mux::ui::preview_of(room, {}, {}).sender.empty());
-  room.forum_topic = "General";
+  room.row_topic = "General";
   room.timeline.clear();
   const auto preview = mux::ui::preview_of(room, {}, {});
   EXPECT_FALSE(preview.topic);
@@ -101,7 +102,11 @@ TEST(ChatList, HtmlPreviewKeepsMentionPillsAndDiscardsOtherLinks) {
   EXPECT_TRUE(mux::ui::preview_of(room, draft, {}).mentions.empty());
 }
 
+// The row as the scene has it: its own parts are erased outside a release
+// build, and not reached -- what it says it is, and what a press on it does.
 TEST(ChatList, RowKeepsListSemanticsArrowCursorAndChoiceRequest) {
+  skia::SkFont font;
+  skiff::paint::defaultFont() = &font;
   mux::ui::ui_shared shared{};
   mux::ui::palette colours{};
   const mux::ui::ui_needs needs{.colours = &colours, .shared = &shared};
@@ -109,18 +114,31 @@ TEST(ChatList, RowKeepsListSemanticsArrowCursorAndChoiceRequest) {
   mux::ui::conversation_view view;
   view.name = "Room";
   view.chosen = true;
-  auto row = mux::ui::conversation_row(needs, room, view, {});
-  const auto semantics = row.semantics();
-  EXPECT_EQ(semantics.fLabel, "Room");
-  EXPECT_TRUE(semantics.fSelected);
+  skiff::scene::Scene tree(mux::ui::conversation_row(needs, room, view, {}));
+  tree.layoutIfNeeded(skia::SkRect::MakeWH(300.0f, 200.0f));
+  const auto said = tree.semanticsTree();
+  const auto row = std::ranges::find_if(said, [](const skiff::scene::Semantics& one) { return one.fLabel == "Room"; });
+  ASSERT_NE(row, said.end());
+  EXPECT_TRUE(row->fSelected);
   EXPECT_TRUE(spl::visit([](auto role) {
     return std::same_as<decltype(role), skiff::scene::semantic_role::list_item>;
-  }, semantics.fRole));
-  EXPECT_EQ(semantics.fActions.size(), 2u);
+  }, row->fRole));
+  EXPECT_EQ(row->fActions.size(), 2u);
+  // Over it, the arrow; pressed, one press for the program to deliver (the
+  // chat chosen).
+  const float x = row->fBounds.centerX(), y = row->fBounds.centerY();
+  tree.dispatchPointer(skiff::scene::pointer::move{x, y});
   EXPECT_TRUE(spl::visit([](auto cursor) {
     return std::same_as<decltype(cursor), skiff::scene::cursor::arrow>;
-  }, row.fState.cursorShape()));
-  EXPECT_EQ(row.onPress().which, room.id);
+  }, tree.cursor()));
+  auto& work = skiff::scene::hostWork();
+  work.pressed.clear();
+  tree.dispatchPointer(skiff::scene::pointer::down{x, y, 1});
+  tree.dispatchPointer(skiff::scene::pointer::up{x, y, 1});
+  EXPECT_EQ(work.pressed.size(), 1u);
+  work.pressed.clear();
+  work.answers.clear();
+  skiff::paint::defaultFont() = nullptr;
 }
 
 TEST(ChatList, FilteredForumRowsKeepTheHeightUsedByVirtualization) {
@@ -128,14 +146,17 @@ TEST(ChatList, FilteredForumRowsKeepTheHeightUsedByVirtualization) {
   mux::ui::palette colours{};
   const mux::ui::ui_needs needs{.colours = &colours, .shared = &shared};
   auto room = chat("filtered-forum");
-  room.forum_topic = "General";
+  room.row_topic = "General";
   room.timeline.back().service = true;
   mux::room_event_filter events;
   events.shown.fill(false);
   EXPECT_EQ(mux::newest(room, events), nullptr);
   EXPECT_FALSE(mux::ui::preview_of(room, {}, events).topic);
-  auto row = mux::ui::conversation_row(needs, room, {}, events);
-  skiff::scene::layout(row, skia::SkRect::MakeXYWH(0.0f, 0.0f, 300.0f, 200.0f));
-  EXPECT_FLOAT_EQ(row.bounds().height(), mux::ui::conversation_height(room));
-  EXPECT_FLOAT_EQ(row.bounds().height(), 82.0f);
+  skia::SkFont font;
+  skiff::paint::defaultFont() = &font;
+  skiff::scene::Scene tree(mux::ui::conversation_row(needs, room, {}, events));
+  tree.layoutIfNeeded(skia::SkRect::MakeXYWH(0.0f, 0.0f, 300.0f, 200.0f));
+  EXPECT_FLOAT_EQ(tree.root().bounds().height(), mux::ui::conversation_height(room));
+  EXPECT_FLOAT_EQ(tree.root().bounds().height(), 82.0f);
+  skiff::paint::defaultFont() = nullptr;
 }

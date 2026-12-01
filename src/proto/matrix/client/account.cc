@@ -313,7 +313,9 @@ class account {
 
   // Older messages of a room, paged back from `from`: before the rest, and
   // where to page back from next -- nothing where the beginning is reached.
-  void load_older(std::string room, std::string from);
+  // `generation`: the window it is asked for, said with its page
+  // (placement::at_start::generation); 0, untagged.
+  void load_older(std::string room, std::string from, std::uint64_t generation = 0);
   // Older history from before an event, where no token is held for the
   // room: the token before it asked of the room's /context, then paged back
   // from there as load_older does.

@@ -1066,7 +1066,8 @@ class account {
   // the archive id to page back from, or empty for the latest page.
   // No window around a message here, and so nothing newer to page to: a
   // jump pages back instead.
-  void load_older(std::string with, std::string before) {
+  // `generation`: not said with its pages here (untagged, taken as ever).
+  void load_older(std::string with, std::string before, std::uint64_t = 0) {
     this->spawn_guarded([this, with = std::move(with), before = std::move(before)] {
       if (!session_)
         return;

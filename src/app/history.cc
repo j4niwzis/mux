@@ -312,7 +312,9 @@ class history_part {
       // where the account can find where that is (a Matrix room's /context).
       if (from) {
         asked_token_.insert_or_assign(in, *from);
-        s_->net->load_older(in, std::move(*from));
+        // Tagged with the window it is asked for (model::window_generation):
+        // a page that comes after another was put in its place is let go.
+        s_->net->load_older(in, std::move(*from), s_->model->window_generation(in) + 1);
       }
       else if (paged_from)
         s_->net->load_older_before(in, *paged_from);

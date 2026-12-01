@@ -802,13 +802,13 @@ struct network {
             one.account);
     });
   }
-  void load_older(const mux::conversation_id& in, std::string from) {
-    loop.post([this, in, from = std::move(from)] {
+  void load_older(const mux::conversation_id& in, std::string from, std::uint64_t generation = 0) {
+    loop.post([this, in, from = std::move(from), generation] {
       for (auto& one : accounts)
         spl::visit(
             [&](auto& account) {
               if (account->id() == in.account)
-                account->load_older(in.id, from);
+                account->load_older(in.id, from, generation);
             },
             one.account);
     });

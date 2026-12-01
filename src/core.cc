@@ -515,6 +515,8 @@ struct mark_taken {
 struct history_position {
   conversation_id in;
   std::optional<std::string> from;
+  // As a page's messages say it (placement::at_start::generation).
+  std::uint64_t generation = 0;
 };
 // A sync's messages come cut short: older ones were sent that it does not
 // give, and this is where to page back from for them -- a gap before the
@@ -696,6 +698,12 @@ class model {
     else
       windows_refused_.erase(id);
   }
+  // Which window of a chat's history its timeline holds (see stale_page):
+  // a page is asked tagged with it, plus one.
+  [[nodiscard]] std::uint64_t window_generation(const conversation_id& id) const {
+    const auto found = generations_.find(id);
+    return found == generations_.end() ? 0 : found->second;
+  }
   // A chat read now: the last to lose its history.
   void touch(const conversation_id& id) {
     if (this->chat_in(id) != nullptr)
@@ -729,6 +737,8 @@ class model {
     // where it is a window away from it, which is let go with the rest: it
     // is live again.
     chats_.beginBatch();
+    for (const conversation_id& id : trimmed)
+      ++generations_[id];
     for (const conversation_id& id : trimmed)
       this->in_chat(id, [](conversation& chat) {
         const message last = newest(chat) ? *newest(chat) : chat.timeline.back();
@@ -867,7 +877,21 @@ class model {
   // message without it.
   std::map<std::pair<conversation_id, std::string>, std::vector<change::reaction_changed>> waiting_reactions_;
   static constexpr std::size_t kReactionsWaiting = 2000;
+  // Which window of a chat's history its timeline holds: moved each time
+  // another is put in its place -- one opened around a message, its history
+  // let go to its newest (trim). A page of history asked for the one before
+  // and come after is not taken: put in by its time, it went over the new
+  // window's top, a gap hidden under it -- likelier where pages are slow to
+  // come (a slow board).
+  [[nodiscard]] bool stale_page(const conversation_id& in, std::uint64_t generation) const {
+    return generation != 0 && generation != this->window_generation(in) + 1;
+  }
   void on(const change::message_added& one) {
+    const bool stale = spl::visit(spl::overloaded{[&](const placement::at_start& page) { return this->stale_page(one.message.in, page.generation); },
+                                                  [](const auto&) { return false; }},
+                                  one.where);
+    if (stale)
+      return;
     this->add_message(one);
     if (one.message.id.empty())
       return;
@@ -1104,6 +1128,7 @@ class model {
   void on(const change::window_opened& one) {
     if (this->refused(one.in, one.around))
       return;
+    ++generations_[one.in];
     this->in_chat(one.in, [&](conversation& where) {
     where.timeline.clear();
     where.came_detached.clear();
@@ -1405,6 +1430,8 @@ class model {
   });
   }
   void on(const change::history_position& one) {
+    if (this->stale_page(one.in, one.generation))
+      return;
     this->in_chat(one.in, [&](conversation& where) { where.history_from = one.from; });
   }
   // Where the chat held nothing before the sync's messages, their gap is
@@ -1479,6 +1506,8 @@ class model {
   chats_root* editing_ = nullptr;
   std::uint64_t read_tick_ = 0;
   std::map<conversation_id, std::string> windows_refused_;
+  // Each chat's window's generation (window_generation).
+  std::map<conversation_id, std::uint64_t> generations_;
 };
 
 // Changes from the network's thread to the UI's: pushed on one, taken all

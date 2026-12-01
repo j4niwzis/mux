@@ -547,7 +547,8 @@ class account {
   // latest where `before` is empty, else those before the point it names
   // (msgid=... or timestamp=..., as history_position gave it). They come as
   // a batch, read where it ends (paged()).
-  void load_older(std::string with, std::string before) {
+  // `generation`: not said with its pages here (untagged, taken as ever).
+  void load_older(std::string with, std::string before, std::uint64_t = 0) {
     this->spawn_guarded([this, with = std::move(with), before = std::move(before)] {
       if (!client_ || !state_.history) {
         sink_(change::history_position{{id_, with}, std::nullopt});

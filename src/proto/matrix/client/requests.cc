@@ -158,8 +158,8 @@ void account<Sink>::mark_read(std::string room, std::string event) {
 }
 
 template <class Sink>
-void account<Sink>::load_older(std::string room, std::string from) {
-  this->spawn_guarded([this, room = std::move(room), from = std::move(from)] {
+void account<Sink>::load_older(std::string room, std::string from, std::uint64_t generation) {
+  this->spawn_guarded([this, room = std::move(room), from = std::move(from), generation] {
     if (!api_)
       return;
     const conversation_id in{id_, room};
@@ -189,15 +189,15 @@ void account<Sink>::load_older(std::string room, std::string from) {
         // every ask refused, and the chat stood at its top until a reply
         // jumped to brought a token of its own.
         if (at)
-          sink_(change::history_position{in, at});
+          sink_(change::history_position{in, at, generation});
         return;
       }
       log(id_, "history of {}: {} event{}", room, got->chunk.size(), got->chunk.size() == 1 ? "" : "s");
       for (const auto& one : got->chunk)  // newest first: each goes before the rest
-        event(in, one, placement::at_start{});
+        event(in, one, placement::at_start{generation});
       // No token to go on from: the start, as the spec says.
       if (!got->end) {
-        sink_(change::history_position{in, std::nullopt});
+        sink_(change::history_position{in, std::nullopt, generation});
         return;
       }
       // The token it was asked from given back: nothing further now -- not
@@ -206,11 +206,11 @@ void account<Sink>::load_older(std::string room, std::string from) {
       // again (a server that answers a token from /context so): the same
       // token said, asked again as the reader scrolls up again.
       if (got->end == at) {
-        sink_(change::history_position{in, got->end});
+        sink_(change::history_position{in, got->end, generation});
         return;
       }
       if (!got->chunk.empty() || page + 1 == kEmptyPagesAtOnce) {
-        sink_(change::history_position{in, got->end});
+        sink_(change::history_position{in, got->end, generation});
         return;
       }
       at = got->end;

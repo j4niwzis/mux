@@ -932,7 +932,12 @@ using media_use_t = spl::variant<media_use::avatar, media_use::emote, media_use:
 // Where a message goes among those of its chat.
 namespace placement {
 struct at_end {};     // live: after the rest -- but not into a window away from the newest
-struct at_start {};   // history paged back: before the rest
+// History paged back: before the rest. `generation`: the chat's window's
+// when the page was asked (model::window_generation) -- a page asked before
+// a window was put in its place is not taken -- or 0, untagged.
+struct at_start {
+  std::uint64_t generation = 0;
+};
 // A window's own: loaded around a message -- the one it was asked around,
 // `around` -- or paged forward (none).
 struct in_window {

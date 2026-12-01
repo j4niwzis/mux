@@ -304,6 +304,20 @@ TEST(Model, TypingDoesNotMoveTheTimelinesRevisionAMessageDoes) {
   EXPECT_GT(at(), before);
 }
 
+// A sync sends a room again as it is: the chat not touched by it (its
+// revisions not moved, nothing made again); one that says something new is.
+TEST(Model, AChatUpdateThatSaysNothingNewLeavesTheChatAlone) {
+  model kept;
+  kept.apply(change::conversation_updated{.id = with_juliet, .name = "Juliet"});
+  const auto at = [&] { return kept.find(with_juliet)->timeline_revision; };
+  const std::uint64_t first = at();
+  kept.apply(change::conversation_updated{.id = with_juliet, .name = "Juliet"});
+  EXPECT_EQ(at(), first);
+  kept.apply(change::conversation_updated{.id = with_juliet, .name = "Juliet Capulet"});
+  EXPECT_GT(at(), first);
+  EXPECT_EQ(kept.find(with_juliet)->name, "Juliet Capulet");
+}
+
 // A window of history opened away from the newest: what is live comes
 // only as the latest, until paging forward meets the newest.
 TEST(Model, AWindowAwayFromTheNewest) {

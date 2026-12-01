@@ -113,10 +113,20 @@ using own_secret_t = spl::variant<own_secret::mentions_key, own_secret::other>;
 struct failure {
   std::optional<loom::error> server;
   std::string network;
+  // Never empty: a reply that is not a Matrix error -- a proxy's 502 with a
+  // page of HTML, a body cut off, nothing at all -- has no errcode nor
+  // message, and was said as nothing ("sync failed: ", "Reconnecting: "):
+  // its status said then, or that nothing came.
   std::string said() const {
-    if (server)
-      return server->errcode + (server->message.empty() ? "" : ": " + server->message);
-    return network;
+    if (server) {
+      if (!server->errcode.empty())
+        return server->errcode + (server->message.empty() ? "" : ": " + server->message);
+      if (!server->message.empty())
+        return server->message;
+      return server->status != 0 ? std::format("the server answered {} with no reason", server->status)
+                                 : std::string("the server's answer could not be read");
+    }
+    return network.empty() ? std::string("the connection failed with no reason") : network;
   }
 };
 

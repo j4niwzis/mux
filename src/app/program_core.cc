@@ -512,7 +512,11 @@ void app::before_frame() {
   // What Enter does in a message, as the settings say it now.
   mux::ui::enter_choice() = this->appearance().enter;
   // A slice of what the network brought, before the frame shows it.
-  this->take_arriving(kArrivingSlice);
+  // As long as the frame's refresh last took, at least: twelve milliseconds
+  // of changes a frame, each frame then a refresh of the whole window (a
+  // quarter of a second on a slow board), and a start's thousand changes
+  // took a minute of frames to come in. The work and the refresh in step now.
+  this->take_arriving(std::max(kArrivingSlice, std::chrono::milliseconds(static_cast<std::int64_t>(last_refresh_ms_))));
   // What the window's nodes answered as they ticked (a page come to rest
   // scrolled, a timer): delivered as an event's are.
   if (!skiff::scene::hostWork().pressed.empty())
@@ -647,7 +651,9 @@ void app::before_frame() {
   if (std::exchange(shared.refresh_due, false)) {
     const auto began = std::chrono::steady_clock::now();
     this->refresh();
-    if (const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count(); ms >= 30.0)
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+    last_refresh_ms_ = std::min(ms, 1000.0);
+    if (ms >= 30.0)
       mux::log_line("app", std::format("the frame's refresh took {:.0f} ms", ms));
   }
   if (std::exchange(shared.ui.pictures_due, false))

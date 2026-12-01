@@ -689,6 +689,9 @@ struct app : kept_settings {
   bool refresh_waiting_ = false;
   // How long a frame gives to what arrived: the rest waits for the next.
   static constexpr std::chrono::milliseconds kArrivingSlice{12};
+  // How long the last frame's refresh took: the slice given to what arrived
+  // is as long, at least (before_frame).
+  double last_refresh_ms_ = 0.0;
   void shown_changed(bool now) {
     if (now == on_screen)
       return;

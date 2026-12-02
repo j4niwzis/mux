@@ -486,9 +486,81 @@ struct field_quotes {
     };
     return field_change{.edits = std::move(edits), .caret = moved(field.caret), .anchor = moved(field.anchor)};
   }
+  // The lines a selection touches: from the start of its first to the end
+  // of its last (a selection ending at a line's start not taking that line).
+  [[nodiscard]] static std::pair<std::size_t, std::size_t> lines_of(const field_view& field) {
+    const std::string_view text = field.text;
+    const std::size_t from = start_of(text, field.low());
+    const std::size_t last = field.high() > field.low() && text[field.high() - 1] == '\n' ? field.high() - 1 : field.high();
+    const std::size_t end = text.find('\n', last);
+    return {from, end == std::string_view::npos ? text.size() : end};
+  }
+  // Where an offset goes under edits made at once on the old text.
+  [[nodiscard]] static std::size_t moved_by(const std::vector<widgets::TextReplace>& edits, std::size_t at) {
+    return std::ranges::fold_left(edits, at, [&](std::size_t now, const widgets::TextReplace& one) {
+      if (one.to <= at)
+        return now - (one.to - one.from) + one.with.size();
+      return now;
+    });
+  }
+  // Ctrl+Shift+C, the menu's Code block: the lines selected put in a block of
+  // code -- a ``` line before them and one after. Not where they are in one.
+  [[nodiscard]] static std::optional<field_change> fenced(const field_view& field) {
+    if (!field.selection())
+      return std::nullopt;
+    const std::string_view text = field.text;
+    const auto [from, to] = lines_of(field);
+    if (code_at(text, from) != code_line::none)
+      return std::nullopt;
+    std::vector<widgets::TextReplace> edits{{to, to, "\n```"}, {from, from, "```\n"}};
+    return field_change{.edits = edits, .caret = moved_by(edits, field.caret), .anchor = moved_by(edits, field.anchor)};
+  }
+  // Plain text over lines in a block of code: the block taken off them -- its
+  // fences among them taken out; where the block began before them, closed
+  // before them; where it goes on after them, opened again after them. What
+  // is in the block around them stays in it.
+  [[nodiscard]] static std::optional<field_change> unfenced(const field_view& field) {
+    const std::string_view text = field.text;
+    const auto [from, to] = lines_of(field);
+    std::vector<std::size_t> fences;
+    bool any = false;
+    for (std::size_t at = from; at <= to;) {
+      const code_line kind = code_at(text, at);
+      any = any || kind != code_line::none;
+      if (kind == code_line::opening || kind == code_line::closing)
+        fences.push_back(at);
+      const std::size_t end = text.find('\n', at);
+      if (end == std::string_view::npos || end >= to)
+        break;
+      at = end + 1;
+    }
+    if (!any)
+      return std::nullopt;
+    const code_line first = code_at(text, from);
+    const bool open_before = first == code_line::inside || first == code_line::closing;
+    // Open after the lines: as it was at their start, each fence among them
+    // turning it.
+    const bool open_after = (fences.size() % 2 == 1) != open_before;
+    std::vector<widgets::TextReplace> edits;
+    if (open_after)
+      edits.push_back(to < text.size() ? widgets::TextReplace{to + 1, to + 1, "```\n"} : widgets::TextReplace{to, to, "\n```"});
+    for (const std::size_t at : fences | std::views::reverse) {
+      const std::size_t end = text.find('\n', at);
+      // The fence's line out with its line break -- the one before it, where
+      // it is the last line.
+      if (end == std::string_view::npos)
+        edits.push_back({at > 0 ? at - 1 : at, text.size(), ""});
+      else
+        edits.push_back({at, end + 1, ""});
+    }
+    if (open_before)
+      edits.push_back({from, from, "```\n"});
+    return field_change{.edits = edits, .caret = moved_by(edits, field.caret), .anchor = moved_by(edits, field.anchor)};
+  }
   // tdesktop's shortcuts (InputField's kShortcuts): Ctrl+B bold, Ctrl+I
   // italic, Ctrl+U underlined; with Shift, X struck through, M code, P a
-  // spoiler, N every format taken off what is selected.
+  // spoiler, N every format taken off what is selected -- and a block of
+  // code off the lines selected -- C those lines put in a block of code.
   [[nodiscard]] static std::optional<field_change> edit(const field_view& field, const scene::key::down& press) {
     namespace keys = scene::keys;
     namespace modifier = scene::modifier;
@@ -511,6 +583,11 @@ struct field_quotes {
       return toggled(field, run_style::spoiler{});
     if (press.key == keys::kPeriod)
       return quoted(field);
+    if (press.key == keys::kC)
+      return fenced(field);
+    if (press.key == keys::kN && field.selection())
+      if (auto plain = unfenced(field))
+        return plain;
     if (press.key == keys::kN && field.selection())
       return field_change{.spans = without(field.spans, field.low(), field.high(), [](const span&) { return true; }),
                           .caret = field.caret,

@@ -144,7 +144,7 @@ cme_declare_port(NAME cairn PROVIDES cairn
 cme_options(cairn "CAIRN_TESTS OFF" "CAIRN_BENCHMARKS OFF")
 cme_declare_port(NAME loom PROVIDES loom
   GITHUB_REPOSITORY j4niwzis/loom
-  GIT_TAG 941704ff2551efe673b3326ea2ee71ed264dd624
+  GIT_TAG 4b15c7deeab790e13d5672c77e3f31e4987de287
   VERSION 0.1.1
   LICENSE AGPL-3.0-only
   TARGETS loom)

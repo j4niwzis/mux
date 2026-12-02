@@ -61,6 +61,7 @@ using member_content = loom::ev::m_room_member_content_t;
 template <class Sink>
 void account<Sink>::event(const conversation_id& in, const loom::ev::timeline_event& one, placement_t where, bool sealed) {
   const auto at = std::chrono::sys_time<std::chrono::milliseconds>(std::chrono::milliseconds(one.origin_server_ts));
+  this->remember_sender(one.event_id, one.sender);
   // A verification step in the room: taken by the verification, not shown.
   if (this->whole().verification_in_room(in, one, where))
     return;

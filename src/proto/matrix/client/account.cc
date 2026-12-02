@@ -840,6 +840,36 @@ class account {
   // anywhere, and the link failed on it.)
   void event(const conversation_id& in, const loom::ev::timeline_event& one, placement_t where = placement::at_end{},
              bool sealed = false);
+  // Who sent each event seen lately, by its id: who a reply answers is
+  // mentioned in it (m.mentions), as the spec asks of a reply. Held to a
+  // number; one not held asked of the server.
+  std::map<std::string, std::string> senders_;
+  static constexpr std::size_t kSendersHeld = 20000;
+  void remember_sender(const std::string& event, const std::string& sender) {
+    if (senders_.size() >= kSendersHeld)
+      senders_.clear();
+    senders_.insert_or_assign(event, sender);
+  }
+  [[nodiscard]] std::optional<std::string> sender_of(const std::string& room, const std::string& event) {
+    if (const auto found = senders_.find(event); found != senders_.end())
+      return found->second;
+    if (!api_)
+      return std::nullopt;
+    auto got = perform(*api_, loom::cs::get_one_room_event{.room_id = room, .event_id = event});
+    if (!got)
+      return std::nullopt;
+    this->remember_sender(event, got->sender);
+    return got->sender;
+  }
+  // Who a message mentions, with who it answers among them (not oneself):
+  // the spec's rule for a reply (Matrix 1.7, m.mentions).
+  [[nodiscard]] std::vector<std::string> mentioned_with_reply(const std::string& room, std::vector<std::string> users,
+                                                              const std::optional<std::string>& reply_to) {
+    if (reply_to)
+      if (const auto who = this->sender_of(room, *reply_to); who && *who != id_.address && !std::ranges::contains(users, *who))
+        users.push_back(*who);
+    return users;
+  }
 
   // An encrypted message: said to be there, not yet readable.
   void encrypted(const conversation_id& in, const loom::ev::timeline_event& one,

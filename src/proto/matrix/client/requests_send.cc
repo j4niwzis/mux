@@ -327,9 +327,15 @@ void account<Sink>::send(std::string room, std::string body, std::optional<std::
     unsent<Sink> pending{sink_, in, txn};
     if (!api_)
       return;
-    auto typed = loom::client::text_said{.body = body, .html = html, .reply_to = reply_to, .mentions = marked.users};
+    // Who it answers mentioned too, as the spec asks of a reply; and
+    // m.mentions always there, empty where it mentions no one -- without it,
+    // other clients fall back to finding names in its text.
+    auto typed = loom::client::text_said{.body = body, .html = html, .reply_to = reply_to,
+                                         .mentions = this->mentioned_with_reply(room, marked.users, reply_to)};
     plugins_say(sink_plugins_tag{}, parts, typed);
-    const auto content = loom::client::text_message(typed);
+    auto content = loom::client::text_message(typed);
+    if (!content.m_mentions)
+      content.m_mentions.emplace();
     this->send_text(in, room, txn, as_body(content), relates_to_of(content));
     pending.settled = true;
   });

@@ -121,7 +121,7 @@ endforeach()
 # the same streaming reader, including iterative ignored-markup parsing.
 cme_declare_port(NAME chevron PROVIDES chevron
   GITHUB_REPOSITORY j4niwzis/chevron
-  GIT_TAG 8fe6b2305f1904c1f542c8692b29f9725e7f4a2d
+  GIT_TAG d651212b203a4ab70d9c5a51e1b7fe4bd4749b9d
   # What the pin is: a copy installed on the machine from before it (0.1,
   # before spl::remapped and chevron.escape) is passed over.
   VERSION 0.2
@@ -130,7 +130,7 @@ cme_declare_port(NAME chevron PROVIDES chevron
 cme_options(chevron "CHEVRON_TESTS OFF")
 cme_declare_port(NAME tern PROVIDES tern
   GITHUB_REPOSITORY j4niwzis/tern
-  GIT_TAG 37848988a7683e65d28b649b2fc9db3cb354200a
+  GIT_TAG 04e95e1e304b990d72d0fbfdadfb306e8cbdaa11
   LICENSE AGPL-3.0-only
   TARGETS tern)
 cme_options(tern "TERN_TESTS OFF" "TERN_EXAMPLES OFF")
@@ -138,13 +138,13 @@ cme_options(tern "TERN_TESTS OFF" "TERN_EXAMPLES OFF")
 # sans-IO, which the IRC protocol's account runs on mux.net's stream.
 cme_declare_port(NAME cairn PROVIDES cairn
   GITHUB_REPOSITORY j4niwzis/cairn
-  GIT_TAG fae5d6a10fc054b54da34a5bc9c49b40fae1bc91
+  GIT_TAG 863e9049eb991b67addd729ef47b9c43e506d985
   LICENSE AGPL-3.0-only
   TARGETS cairn)
 cme_options(cairn "CAIRN_TESTS OFF" "CAIRN_BENCHMARKS OFF")
 cme_declare_port(NAME loom PROVIDES loom
   GITHUB_REPOSITORY j4niwzis/loom
-  GIT_TAG 4b15c7deeab790e13d5672c77e3f31e4987de287
+  GIT_TAG e41f41adea4944cfe7c40f4a9ee15a9a8d7f345d
   VERSION 0.1.1
   LICENSE AGPL-3.0-only
   TARGETS loom)
@@ -178,7 +178,7 @@ mux_find_package(OpenSSL REQUIRED)
 set(SPLICE_ERASE ${MUX_ERASE_HANDLERS} CACHE BOOL "spl::variant through tables outside a release build, as mux's handlers")
 cme_declare_port(NAME splice PROVIDES splice
   GITHUB_REPOSITORY j4niwzis/splice
-  GIT_TAG e6c656ec5153e2be09ed8308b94fd82f7d8a7094
+  GIT_TAG 6a070665884b39cac2b209d7c14dd91b34d994c6
   # Failed variant/callable replacement must not retain a destroyed object.
   VERSION 0.4.3
   LICENSE GPL-3.0-only
@@ -191,7 +191,7 @@ mux_find_package(splice 0.4.3 REQUIRED)
 # for more of it finds it already built without that, and stops.
 cme_declare_port(NAME alef PROVIDES alef
   GITHUB_REPOSITORY j4niwzis/alef
-  GIT_TAG 931e490378ededa455c8f2a85cf047aa4c968d0b
+  GIT_TAG a5c4e1849ac4bb2df7fda9aedc2a705a719794ea
   # Alef's pipe overloads remain reachable across Clang/libstdc++ imports.
   VERSION 0.1.1
   LICENSE AGPL-3.0-only
@@ -205,7 +205,7 @@ mux_find_package(alef 0.1.1 COMPONENTS precis idna grapheme line bidi emoji REQU
 # loom.
 cme_declare_port(NAME knot PROVIDES knot
   GITHUB_REPOSITORY j4niwzis/knot
-  GIT_TAG 8dc96aa3051370ff3fe873d7b3dd5edf3ef0c411
+  GIT_TAG 6a5660a0b26a28e1a1e63df863bc0916e73faeeb
   LICENSE AGPL-3.0-only)
 
 # Found by itself, and linked by itself: mux imports it (a message's HTML),
@@ -332,21 +332,21 @@ target_link_libraries(mux_vault PUBLIC knot splice OpenSSL::Crypto)
 # skiff and skiff-widgets say the rest of what they are in their own trees.
 # Debug-only sharing remains guarded in skiff. Both configurations need the
 # editor menu facts, elapsed-time animation, and held-page binding fixes.
-set(mux_skiff_pin 4fc12ee813494be086c3a1eb67ce73fbb04346c8)
+set(mux_skiff_pin deb4a0d08c4ad7810e506f1185abe9d9af8f6c2c)
 cme_declare_port(NAME skiff PROVIDES skiff
   GITHUB_REPOSITORY j4niwzis/skiff
   GIT_TAG ${mux_skiff_pin}
   VERSION 0.1.0)
 cme_declare_port(NAME skiff-widgets PROVIDES skiff-widgets skiff_widgets
   GITHUB_REPOSITORY j4niwzis/skiff-widgets
-  GIT_TAG f001f13a097b983477506d88062114bee0e6bdd4
+  GIT_TAG bbeb171e687ef4ffc0fb1ead1f50eb369fc9441b
   VERSION 0.1.0)
 # skiff-framework: the window (skiff.platform.window) -- SDL3 makes it and
 # brings its input, Skia draws skiff's scene into it -- as any program of
 # skiff's has it; only that, not skiff.app (the page).
 cme_declare_port(NAME skiff-framework PROVIDES skiff-framework skiff_framework
   GITHUB_REPOSITORY j4niwzis/skiff-framework
-  GIT_TAG 88458505b04811d89e197819e8da06522053376c
+  GIT_TAG 4eaf2b4f9388db953a5d2f9f5d36601484effa47
   VERSION 0.1.0)
 # `mux --page`: the same program laid out and painted by an HTML engine
 # called directly (Blitz, through skiff.platform.page) -- for measuring it

@@ -693,7 +693,9 @@ class chat_list_part {
     std::pair<bool, std::chrono::sys_time<std::chrono::milliseconds>> at;
     mux::ui::listed_chat listed;
   };
-  std::map<mux::conversation_id, kept_row> rows_;
+  // A cache, written as the listing is worked out (listing_of, a const
+  // function): what it holds changes nothing of what the list shows.
+  mutable std::map<mux::conversation_id, kept_row> rows_;
   // A chat's own revision in the model; 0 for a row a plugin made for it (a
   // forum's), which is made each time.
   [[nodiscard]] static skiff::model::Revision revision_of(const mux::model& now, const mux::conversation& one) {

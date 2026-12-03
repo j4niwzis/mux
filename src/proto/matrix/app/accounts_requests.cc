@@ -86,4 +86,10 @@ template bool account<mux::app::post_change>::save_notifications(std::optional<s
 template void account<mux::app::post_change>::set_notifications(std::optional<std::string> room, mux::notification_choices choices, mux::notification_choices effective);
 template void account<mux::app::post_change>::set_pusher(std::optional<std::string> endpoint);
 template void account<mux::app::post_change>::register_pusher();
+// Who a reply answers, looked up from what was seen or asked of the server,
+// and added to m.mentions: defined in the class, called from send -- made
+// here, as the extern template leaves them to be.
+template std::optional<std::string> account<mux::app::post_change>::sender_of(const std::string& room, const std::string& event);
+template std::vector<std::string> account<mux::app::post_change>::mentioned_with_reply(const std::string& room, std::vector<std::string> users,
+                                                                                       const std::optional<std::string>& reply_to);
 }  // namespace mux::proto::matrix::client

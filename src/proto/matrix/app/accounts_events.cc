@@ -45,4 +45,8 @@ template std::string account<mux::app::post_change>::heard_here::party() const;
 // in the class, called from the plugins' units (threads) -- made here, as
 // the extern template leaves it to be.
 template void account<mux::app::post_change>::took_aside(const conversation_id& in, const loom::ev::timeline_event& one);
+// Who sent each event seen lately, kept by its id so a reply can mention who
+// it answers: defined in the class, called from events.cc and sender_of --
+// made here, as the extern template leaves it to be.
+template void account<mux::app::post_change>::remember_sender(const std::string& event, const std::string& sender);
 }  // namespace mux::proto::matrix::client

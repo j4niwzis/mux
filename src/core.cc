@@ -110,6 +110,14 @@ template <class Where>
     return (std::ranges::contains(held_ids(part), id) || ...);
   }, where.plugins);
 }
+// Where a chat holds a message, and which of those places a lookup goes
+// through (conversation's model, held_message_in): said by each that looks.
+struct held_in {
+  bool timeline = true;  // the chat's timeline, newest first
+  bool aside = true;     // what a plugin keeps aside (a thread's answers)
+  bool quoted = false;   // fetched for a quote, not in the timeline
+  bool latest = false;   // the newest, kept while the chat is a window elsewhere
+};
 // Every list of messages the plugins keep aside in a chat -- out of its
 // timeline (a thread's answers, for one) -- given to f.
 template <class Where, class F>
@@ -805,28 +813,43 @@ class model {
     if (where.latest && where.latest->id == id)
       change(*where.latest);
   }
-  static message* message_in(conversation& where, std::string_view id) {
-    for (auto it = where.timeline.rbegin(); it != where.timeline.rend(); ++it)
-      if (it->id == id)
-        return &*it;
-    // Or one a plugin keeps aside (a thread's answer).
-    message* out = nullptr;
-    each_aside_of(where, [&](std::vector<message>& list) {
-      for (message& one : list)
-        if (!out && one.id == id)
-          out = &one;
-    });
-    return out;
+  // A message found where the chat holds it, through the places held_in
+  // says -- said by each that looks, one way of looking for all. Each
+  // looked through its own: a reaction to a thread's answer was looked for in
+  // the timeline and the quotes before it was taken, found in neither, and
+  // kept waiting for good, its message there all along; a thread's answer
+  // said delivered was passed over the same way.
+  template <class Where>
+  using held_t = std::conditional_t<std::is_const_v<Where>, const message*, message*>;
+  template <class Where>
+  static held_t<Where> held_message_in(Where& where, std::string_view id, held_in in) {
+    if (in.timeline)
+      for (auto it = where.timeline.rbegin(); it != where.timeline.rend(); ++it)
+        if (it->id == id)
+          return &*it;
+    if (in.aside) {
+      held_t<Where> out = nullptr;
+      each_aside_of(where, [&](auto& list) {
+        for (auto& one : list)
+          if (!out && one.id == id)
+            out = &one;
+      });
+      if (out)
+        return out;
+    }
+    if (in.quoted)
+      if (const auto found = where.quoted.find(std::string(id)); found != where.quoted.end())
+        return &found->second;
+    if (in.latest && where.latest && where.latest->id == id)
+      return &*where.latest;
+    return nullptr;
   }
+  // A message of the chat's own: in the timeline, or kept aside by a plugin.
+  static message* message_in(conversation& where, std::string_view id) { return held_message_in(where, id, held_in{}); }
   // A message one kept aside is about (a thread's root), where it is held:
   // in the timeline, or fetched aside.
   static message* about_of(conversation& where, const std::string& root) {
-    for (auto it = where.timeline.rbegin(); it != where.timeline.rend(); ++it)
-      if (it->id == root)
-        return &*it;
-    if (const auto found = where.quoted.find(root); found != where.quoted.end())
-      return &found->second;
-    return nullptr;
+    return held_message_in(where, root, held_in{.aside = false, .quoted = true});
   }
   // The list a plugin keeps a message aside in, where one claims it (a
   // thread's answer: its thread's), with the plugin's part of the chat:
@@ -1328,12 +1351,13 @@ class model {
   void on(const change::delivery_changed& one) {
     // Already so -- a message said sent again, or nothing here it is about:
     // the chat not touched (each moved its revision, the chat made again).
+    // Looked for where it is changed: the timeline and what a plugin keeps
+    // aside (a thread's answer), and the newest kept.
     if (const conversation* held = this->chat_in(one.in)) {
-      const auto newest_first = held->timeline | std::views::reverse;
-      const auto found = std::ranges::find(newest_first, one.id, &message::id);
-      const bool timeline_same = found == newest_first.end() || found->delivery == one.now;
+      const message* found = held_message_in(*held, one.id, held_in{});
+      const bool held_same = found == nullptr || found->delivery == one.now;
       const bool latest_same = !held->latest || held->latest->id != one.id || held->latest->delivery == one.now;
-      if (timeline_same && latest_same)
+      if (held_same && latest_same)
         return;
     }
     this->in_chat(one.in, [&](conversation& where) {
@@ -1350,19 +1374,14 @@ class model {
       where.latest.reset();
   });
   }
-  static message* reaction_target(conversation& where, std::string_view id) {
-    if (auto* event = message_in(where, id)) return event;
-    if (const auto quoted = where.quoted.find(std::string(id)); quoted != where.quoted.end()) return &quoted->second;
-    return nullptr;
-  }
+  // A reaction's message: wherever the chat holds one -- a thread's answer
+  // and a quote too. Looked for the same way to decide whether it changes
+  // the chat as to change it.
+  static constexpr held_in kReactionTargets{.quoted = true};
+  static message* reaction_target(conversation& where, std::string_view id) { return held_message_in(where, id, kReactionTargets); }
   // A reaction's message as the chat holds it, without changing the chat.
   [[nodiscard]] static const message* held_target(const conversation& where, std::string_view id) {
-    const auto newest_first = where.timeline | std::views::reverse;
-    if (const auto found = std::ranges::find(newest_first, id, &message::id); found != newest_first.end())
-      return &*found;
-    if (const auto quoted = where.quoted.find(std::string(id)); quoted != where.quoted.end())
-      return &quoted->second;
-    return nullptr;
+    return held_message_in(where, id, kReactionTargets);
   }
   void on(const change::reaction_changed& one) {
     // Nothing of the chat changes -- its message not here yet (kept waiting,

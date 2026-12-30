@@ -109,7 +109,15 @@ class accounts_part {
   }
 
   void apply(const request::open_accounts&) { this->show_accounts(); }
-  void apply(const request::open_new_account&) { this->show_detail(mux::ui::panel_detail::adding{}); }
+  // Add account: beside the list, where the accounts page is up; else -- the
+  // start page's button, no account yet -- that page opened at it. Only the
+  // detail set, the start page's button did nothing: no page up to show it.
+  void apply(const request::open_new_account&) {
+    if (s_->showing->look<std::optional<mux::ui::panel_facts>>()->has_value())
+      this->show_detail(mux::ui::panel_detail::adding{});
+    else
+      this->show_adding();
+  }
   void apply(const request::show_account& one) { this->show_account(one.address); }
   // A protocol chosen for the account being added: its form, blank.
   void apply(const request::add_account_of& one) {

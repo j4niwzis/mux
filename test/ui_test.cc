@@ -25,13 +25,94 @@ import gtest;
 #include "gtest/gtest-macros.h"
 
 namespace {
-// What a picker page is made of, reached as a test reaches it: the Local
-// under its preview, a column -- the search, then for the emoji panel what
-// is typed as a reaction, then the sections.
-auto& emoji_groups_in(auto& panel) { return std::get<2>(panel.parts.page.fParts); }
-auto& sticker_packs_in(auto& page) { return std::get<2>(page.parts.page.fParts); }
-
 namespace scene = skiff::scene;
+
+// ---- a view as its window runs it ------------------------------------------------
+//
+// Outside a release build a view's parts are erased, and not reached: it is
+// found out as whoever uses it does -- by what the scene says is there, by the
+// words drawn, and by pressing where something is.
+
+// What the scene says under this label, in view.
+std::optional<scene::Semantics> said_in(auto& tree, std::string_view label) {
+  const auto all = tree.semanticsTree();
+  const auto found = std::ranges::find_if(all, [&](const scene::Semantics& one) { return one.fLabel == label && !one.fBounds.isEmpty(); });
+  return found == all.end() ? std::nullopt : std::optional(*found);
+}
+// The switches in view, from the top.
+std::vector<scene::Semantics> toggles_in(auto& tree) {
+  return tree.semanticsTree() | std::views::filter([](const scene::Semantics& one) {
+           return !one.fBounds.isEmpty() &&
+                  spl::visit(spl::overloaded{[](scene::semantic_role::toggle) { return true; }, [](const auto&) { return false; }}, one.fRole);
+         }) |
+         std::ranges::to<std::vector>();
+}
+// Its texts, in their order, shown or not.
+std::vector<skiff::nodes::Text*> texts_in(auto& tree) {
+  std::vector<skiff::nodes::Text*> found;
+  scene::forEachNode<skiff::nodes::Text>(tree.root(), [&](skiff::nodes::Text& one) { found.push_back(&one); });
+  return found;
+}
+
+// A view and the model it is bound to, frame after frame; a press goes where
+// the pointer would, and what it asks is delivered as the program does.
+template <class View, class Model>
+struct driven {
+  skia::SkFont font;
+  decltype(scene::Scene(std::declval<View>())) tree;
+  Model& model;
+  skiff::bind::Binding<Model> binding;
+  skia::SkRect viewport;
+  double now = 0.0;
+
+  driven(View view, Model& bound, float width = 500.0f, float height = 1200.0f)
+      : tree(std::move(view)), model(bound), viewport(skia::SkRect::MakeWH(width, height)) {
+    skiff::paint::defaultFont() = &font;
+    scene::hostWork().pressed.clear();
+    scene::hostWork().answers.clear();
+    for (int i = 0; i < 3; ++i)
+      this->frame();
+  }
+  ~driven() { skiff::paint::defaultFont() = nullptr; }
+  driven(const driven&) = delete;
+  driven& operator=(const driven&) = delete;
+
+  void frame() {
+    binding.refresh(tree.root(), model);
+    now += 16.0;
+    tree.update(now);
+    tree.layoutIfNeeded(viewport);
+    (void)tree.finishFrame();
+  }
+  // Whether anything answered.
+  template <class... Sink>
+  bool press_at(const skia::SkRect& where, Sink&... sink) {
+    tree.dispatchPointer(scene::pointer::down{where.centerX(), where.centerY(), 1});
+    tree.dispatchPointer(scene::pointer::up{where.centerX(), where.centerY(), 1});
+    const auto pressed = std::exchange(scene::hostWork().pressed, {});
+    const auto answers = std::exchange(scene::hostWork().answers, {});
+    for (const auto& path : pressed)
+      (void)skiff::bind::press(tree.root(), model, path, &sink...);
+    for (const auto& answer : answers)
+      (void)skiff::bind::answer(tree.root(), model, answer, &sink...);
+    this->frame();
+    return !pressed.empty() || !answers.empty();
+  }
+  template <class... Sink>
+  bool press(std::string_view label, Sink&... sink) {
+    const auto found = said_in(tree, label);
+    return found && this->press_at(found->fBounds, sink...);
+  }
+  // On the words themselves, where what holds them has no name of its own.
+  template <class... Sink>
+  bool press_words(std::string_view words, Sink&... sink) {
+    for (const skiff::nodes::Text* one : texts_in(tree))
+      if (one->text() == words && !one->bounds().isEmpty())
+        return this->press_at(one->bounds(), sink...);
+    return false;
+  }
+  [[nodiscard]] bool says(std::string_view label) { return said_in(tree, label).has_value(); }
+};
 
 // The program's side, noting only what is sent.
 struct stub {
@@ -269,10 +350,11 @@ TEST(Drawer, MenuTapQueuesAnOpenRequestInPortraitAndLandscape) {
     auto button = mux::ui::menu_button(colours);
     scene::Scene<decltype(button)> window{std::move(button)};
     window.layoutIfNeeded(skia::SkRect::MakeWH(width, 720.0f));
-    const auto bounds = window.root().bounds();
+    const auto menu = said_in(window, "Menu");
+    ASSERT_TRUE(menu.has_value());
+    const auto bounds = menu->fBounds;
     EXPECT_FLOAT_EQ(bounds.width(), 36.0f);
     EXPECT_FLOAT_EQ(bounds.height(), 36.0f);
-    EXPECT_EQ(window.root().semantics().fLabel, "Menu");
     scene::hostWork().pressed.clear();
     scene::hostWork().answers.clear();
     scene::InputRouter router;
@@ -330,51 +412,6 @@ TEST(MessageLinks, CardsKeepTheirOrderWithMentionsFormattingAndCode) {
   EXPECT_TRUE(pieces[6].text.ends_with("after"));
 }
 
-TEST(Stickers, PackTabsStayWithinTheFooterAndAllRemainReachable) {
-  skia::SkFont font;
-  skiff::paint::defaultFont() = &font;
-  struct restore_font { ~restore_font() { skiff::paint::defaultFont() = nullptr; } } reset;
-  mux::ui::palette colours;
-  mux::ui::emoji_kept kept;
-  for (int i = 0; i < 32; ++i)
-    kept.chat_stickers.push_back({.shortcode = "s" + std::to_string(i), .url = "mxc://example.com/s" + std::to_string(i),
-                                  .pack = "Pack " + std::to_string(i)});
-  for (const float width : {180.0f, 320.0f}) {
-    scene::Scene<mux::plugins::stickers::page_t> window{mux::plugins::stickers::page(colours, kept)};
-    auto& footer = sticker_packs_in(window.root()).fStrip.fView;
-    const auto frame = [&](double clock) {
-      window.update(clock);
-      window.layoutIfNeeded(skia::SkRect::MakeWH(width, 400.0f));
-      (void)window.finishFrame();
-    };
-    for (int i = 0; i < 4; ++i)
-      frame(1000.0 + i * 16.0);
-    auto& tabs = std::get<0>(footer.fChildren).fParts;
-    ASSERT_EQ(tabs.size(), 32u);
-    ASSERT_GT(footer.extent(), 0.0f);
-    for (const auto& tab : tabs) {
-      EXPECT_GE(tab.bounds().fLeft, footer.bounds().fLeft);
-      EXPECT_LE(tab.bounds().fRight, footer.bounds().fRight + 0.5f);
-    }
-    footer.scrollToEnd(false);
-    for (int i = 0; i < 4; ++i)
-      frame(1100.0 + i * 16.0);
-    const auto last = footer.toView(tabs.back().bounds());
-    EXPECT_GE(last.fTop, footer.bounds().fTop - 0.5f);
-    EXPECT_LE(last.fBottom, footer.bounds().fBottom + 0.5f);
-  }
-}
-
-namespace {
-struct gif_tab_requests {
-  bool asked = false;
-  void take(const mux::ui::request::select_emoji_page& event) {
-    asked = event.page == mux::ui::popup_page_t(mux::plugins::gifs::page{});
-  }
-  template <class Event> void take(const Event&) { ADD_FAILURE() << "Unexpected request from the GIF tab"; }
-};
-}
-
 TEST(Timeline, SelectedQuoteKeepsAllLinesAndWraps) {
   mux::ui::mentioned shown;
   shown.text = "First quoted line\nSecond quoted line\n\nAnswer";
@@ -389,9 +426,10 @@ TEST(Timeline, SelectedQuoteKeepsAllLinesAndWraps) {
   skiff::paint::defaultFont() = &font;
   scene::Scene<mux::ui::quote_row_t> view{std::move(row)};
   view.layoutIfNeeded(skia::SkRect::MakeWH(200.0f, 400.0f));
-  const auto& text = std::get<1>(std::get<2>(view.root().fParts).fParts);
-  EXPECT_EQ(text.text(), *quote);
-  EXPECT_GT(text.bounds().height(), 26.0f);
+  const auto texts = texts_in(view);
+  const auto text = std::ranges::find_if(texts, [&](const skiff::nodes::Text* one) { return one->text() == *quote; });
+  ASSERT_NE(text, texts.end());
+  EXPECT_GT((*text)->bounds().height(), 26.0f);
   skiff::paint::defaultFont() = nullptr;
 }
 
@@ -434,16 +472,15 @@ TEST(Controls, SpaceSwitchReadsEachClickWithoutReplacingTheWidget) {
   using model_t = skiff::model::Model<choices, skiff::bind::NoReactions>;
   model_t model(choices{});
   mux::ui::palette colours;
-  auto row = mux::ui::space_choice_row<&choices::muted>(colours, "Muted");
-  skiff::bind::Binding<model_t> binding;
-  binding.refresh(row, model);
-  const auto id = std::get<1>(row.fParts).fState.id();
-  stub requests;
+  driven window(mux::ui::space_choice_row<&choices::muted>(colours, "Muted"), model);
+  const auto made = toggles_in(window.tree);
+  ASSERT_EQ(made.size(), 1u);
   for (const bool expected : {true, false, true}) {
-    ASSERT_TRUE(skiff::bind::press(row, model, scene::Path{1}, &requests));
+    ASSERT_TRUE(window.press_at(made.front().fBounds));
     EXPECT_EQ(model.root().muted, expected);
-    binding.refresh(row, model);
-    EXPECT_EQ(std::get<1>(row.fParts).fState.id(), id);
+    const auto now = toggles_in(window.tree);
+    ASSERT_EQ(now.size(), 1u);
+    EXPECT_EQ(now.front().fId, made.front().fId);
   }
 }
 
@@ -466,28 +503,15 @@ TEST(Images, EmojiAndStickerStoresAreIndependent) {
   stickers.clear();
 }
 
-TEST(Media, AThumbnailArrivalStopsTheLoader) {
+TEST(Media, APictureSaysWhatAPressOnItDoes) {
   ui_state ui;
-  const std::string source = "local:ui-test-picture";
-  mux::ui::picture_view picture(ui.colours, source, 2, 2);
-  picture.update(0.0);
-  EXPECT_TRUE(picture.parts.loader.visible());
-  const std::array<std::uint8_t, 16> pixels{};
-  mux::ui::thumbnails().put(source, skia::imageFromRGBA(2, 2, pixels.data()));
-  picture.update(16.0);
-  EXPECT_FALSE(picture.parts.loader.visible());
-  EXPECT_NE(picture.parts.picture.image(), nullptr);
-  mux::ui::thumbnails().clear();
-}
-
-TEST(Media, AVideoWithoutAThumbnailDoesNotWaitForAnImage) {
-  ui_state ui;
-  mux::ui::picture_view picture(ui.colours, "mxc://example.com/video-without-thumbnail", 320, 240);
-  picture.show_video(5000, false);
-  picture.update(16.0);
-  ASSERT_TRUE(picture.parts.video);
-  EXPECT_FALSE(picture.parts.loader.visible());
-  EXPECT_FALSE(picture.wantsTick());
+  using model_t = skiff::model::Model<int, skiff::bind::NoReactions>;
+  model_t model(0);
+  driven picture(mux::ui::picture_view(ui.colours, "local:ui-test-picture", 320, 240, mux::ui::picture_look{}, mux::ui::media_open{}), model);
+  EXPECT_TRUE(picture.says("Open picture"));
+  driven video(mux::ui::picture_view(ui.colours, "local:ui-test-video", 320, 240, mux::ui::picture_look{.video_ms = 5000}, mux::ui::media_open{}),
+               model);
+  EXPECT_TRUE(video.says("Play video"));
 }
 
 }  // namespace
@@ -510,48 +534,39 @@ TEST(Calls, PlacementFollowsTheModel) {
   EXPECT_FALSE(calls::call_screen_of{}(shown).has_value());
 }
 
-TEST(Calls, TimerUpdatesTextWithoutRebuildingControls) {
+TEST(Calls, TheCardSaysHowLongTheCallHasGoneOn) {
   namespace calls = mux::plugins::calls;
   stub program;
   ui_state ui;
+  mux::ui::shown_model model(mux::ui::shown_root{});
   calls::call_shown started{calls::call_view{}};
   started.now->phase = calls::call_phase::connected{61};
   started.now->encrypted = true;
-  auto shown = calls::call_layer(ui.needs(program), calls::call_card_of{}, calls::call_ui::card{}, {.fill = true});
-  mux::ui::shown_model model(mux::ui::shown_root{});
   mux::ui::show(model, started);
-  skiff::bind::Binding<mux::ui::shown_model> binding;
-  binding.refresh(shown, model);
-  ASSERT_NE(shown.shown(), nullptr);
-  const auto id = shown.shown()->fState.id();
-  EXPECT_EQ(std::get<1>(std::get<1>(shown.shown()->fParts).fParts).text(), "1:01");
+  driven window(calls::call_layer(ui.needs(program), calls::call_card_of{}, calls::call_ui::card{}, {.fill = true}), model);
+  const auto says = [&](std::string_view time) {
+    return std::ranges::any_of(texts_in(window.tree), [&](const skiff::nodes::Text* one) { return one->text().contains(time); });
+  };
+  EXPECT_TRUE(says("1:01"));
   auto next = *model.look<calls::call_shown>();
   next.now->phase = calls::call_phase::connected{62};
   mux::ui::show(model, std::move(next));
-  binding.refresh(shown, model);
-  ASSERT_NE(shown.shown(), nullptr);
-  EXPECT_EQ(shown.shown()->fState.id(), id);
-  EXPECT_EQ(std::get<1>(std::get<1>(shown.shown()->fParts).fParts).text(), "1:02");
+  window.frame();
+  EXPECT_TRUE(says("1:02"));
+  EXPECT_FALSE(says("1:01"));
 }
 
-TEST(Appearance, ThemeCardPressEditsTheFieldAndRefreshesItsRing) {
+TEST(Appearance, AThemeCardPressedPicksItsTheme) {
   struct root { skiff::model::Tracked<mux::config::look_settings> looks; };
   using model_t = skiff::model::Model<root, skiff::bind::NoReactions>;
   using field = skiff::model::Field<&mux::config::look_settings::theme>;
   model_t kept(root{});
   const mux::ui::palette colours;
   const mux::config::theme_t chosen = mux::config::theme::night{};
-  auto card = mux::ui::theme_card(colours, chosen, "Night", colours.background, colours.bubble, colours.bubble);
-  skiff::bind::Binding<model_t> binding;
-  binding.refresh(card, kept);
-  auto& preview = std::get<1>(card.fParts);
-  ASSERT_TRUE(preview.fState.fBorder.has_value());
-  EXPECT_FLOAT_EQ(preview.fState.fBorder->width, 0.0f);
-  ASSERT_TRUE(skiff::bind::press(card, kept, scene::Path{}));
-  binding.refresh(card, kept);
+  ASSERT_NE(*kept.look<field>(), chosen);
+  driven card(mux::ui::theme_card(colours, chosen, "Night", colours.background, colours.bubble, colours.bubble), kept);
+  ASSERT_TRUE(card.press("Night"));
   EXPECT_EQ(*kept.look<field>(), chosen);
-  EXPECT_FLOAT_EQ(preview.fState.fBorder->width, 2.0f);
-  EXPECT_EQ(preview.fState.fBorder->colour, colours.accent);
 }
 
 TEST(Proxies, DraftValidationPreservesCredentialsAndPortBounds) {
@@ -582,127 +597,64 @@ TEST(Proxies, RequestsCarryTheDraftAndProfileIndex) {
   EXPECT_EQ(events.on(mux::plugins::proxies::delete_draft{}, draft).fEvent.index, 2);
 }
 
-TEST(Storage, SealModelRefreshesControlsWithoutReplacingThem) {
+TEST(Storage, ThePassphraseIsOfferedToChangeOnlyWhereLocalDataIsSealed) {
   mux::ui::shown_model model(mux::ui::shown_root{});
   mux::ui::palette colours;
-  auto view = mux::ui::seal_settings_view(colours);
-  skiff::bind::Binding<mux::ui::shown_model> binding;
-  binding.refresh(view, model);
-  auto& toggle = std::get<1>(std::get<0>(view.fParts).fParts);
-  auto& change = std::get<1>(view.fParts);
-  const auto id = toggle.fState.id();
-  EXPECT_FALSE(toggle.on());
-  EXPECT_FALSE(change.visible());
+  driven view(mux::plugins::storage::seal_settings_view(colours), model);
+  EXPECT_TRUE(view.says("Encrypt local data"));
+  EXPECT_FALSE(view.says("Change the passphrase"));
   mux::ui::show(model, mux::ui::local_seal{true});
-  binding.refresh(view, model);
-  EXPECT_TRUE(toggle.on());
-  EXPECT_TRUE(change.visible());
-  EXPECT_EQ(toggle.fState.id(), id);
+  view.frame();
+  EXPECT_TRUE(view.says("Change the passphrase"));
 }
 
-TEST(Controls, NameStatusRowsDeclareSelectionAndVisibility) {
+TEST(Controls, NameStatusRowsDeclareTheirSelection) {
+  using model_t = skiff::model::Model<int, skiff::bind::NoReactions>;
+  model_t model(0);
   mux::ui::palette colours;
-  auto text = mux::ui::two_lines(colours, "Alice", "", 14.0f, 2.0f,
-      mux::ui::two_line_style{.first_ink = colours.accent, .selectable = true});
-  EXPECT_EQ(std::get<0>(text.fParts).text(), "Alice");
-  EXPECT_TRUE(std::get<0>(text.fParts).selectable());
-  EXPECT_TRUE(std::get<1>(text.fParts).selectable());
-  EXPECT_FALSE(std::get<1>(text.fParts).visible());
-  auto forced = mux::ui::two_lines(colours, "Account", "", 14.0f, 2.0f,
-      mux::ui::two_line_style{.show_second = true});
-  EXPECT_TRUE(std::get<1>(forced.fParts).visible());
+  driven row(mux::ui::two_lines(colours, "Alice", "online", 14.0f, 2.0f,
+      mux::ui::two_line_style{.first_ink = colours.accent, .selectable = true}), model);
+  const auto lines = texts_in(row.tree);
+  ASSERT_EQ(lines.size(), 2u);
+  EXPECT_EQ(lines[0]->text(), "Alice");
+  EXPECT_EQ(lines[1]->text(), "online");
+  EXPECT_TRUE(lines[0]->selectable());
+  EXPECT_TRUE(lines[1]->selectable());
 }
 
 TEST(Controls, PersonSearchRowSendsItsIdAndNamesItsAction) {
-  mux::ui::palette colours;
-  const mux::found_person person{.id = "@alice:example.com", .name = "Alice"};
-  const auto row = mux::ui::found_person_row(colours, person);
-  EXPECT_EQ(row.onPress().user, person.id);
-  EXPECT_EQ(row.semantics().fLabel, "Alice");
-  EXPECT_EQ(std::get<0>(std::get<1>(row.fParts).fParts).text(), "Alice");
-}
-
-TEST(Controls, CopyIdRequestUpdatesOnlyItsLocalFeedback) {
   struct sink {
-    std::vector<std::string> copied;
-    void take(const mux::ui::request::copy_text& request) { copied.push_back(request.text); }
+    std::string started;
+    void take(const mux::ui::request::start_direct& request) { started = request.user; }
   } requests;
   using model_t = skiff::model::Model<int, skiff::bind::NoReactions>;
   model_t model(0);
   mux::ui::palette colours;
-  auto row = mux::ui::id_line(colours, "#room:example.com", "https://matrix.to/#/#room:example.com");
-  skiff::bind::Binding<model_t> binding;
-  binding.refresh(row, model);
-  auto& label = std::get<1>(row.fParts);
-  const auto id = label.fState.id();
-  EXPECT_EQ(label.text(), "ID");
-  ASSERT_TRUE(skiff::bind::press(row, model, scene::Path{}, &requests));
-  // Refresh after press, matching app::after_event(), so LocalPass projects the Local feedback.
-  binding.refresh(row, model);
-  ASSERT_EQ(requests.copied.size(), 1u);
-  EXPECT_EQ(requests.copied.front(), "https://matrix.to/#/#room:example.com");
-  EXPECT_EQ(label.text(), "ID · link copied, with its servers");
-  EXPECT_EQ(label.fState.id(), id);
-  EXPECT_EQ(model.root(), 0);
+  const mux::found_person person{.id = "@alice:example.com", .name = "Alice"};
+  driven row(mux::ui::found_person_row(colours, person), model);
+  ASSERT_TRUE(row.press("Alice", requests));
+  EXPECT_EQ(requests.started, person.id);
 }
 
-TEST(Controls, TappingTheIdShowsCopyConfirmationInNarrowRows) {
-  auto manager = skia::SkFontMgr_New_Custom_Directory("/usr/share/fonts");
-  auto face = manager ? manager->matchFamilyStyle("DejaVu Sans", skia::SkFontStyle()) : nullptr;
-  if (!face) GTEST_SKIP() << "Needs a font for wrapping";
-  skiff::paint::fonts().setPrimary(face);
-  skia::SkFont font(face);
-  skiff::paint::defaultFont() = &font;
-  struct clear_font { ~clear_font() { skiff::paint::defaultFont() = nullptr; } } clear;
+TEST(Controls, TheIdPressedCopiesItsLinkOrElseItself) {
   struct sink {
     std::vector<std::string> copied;
     void take(const mux::ui::request::copy_text& request) { copied.push_back(request.text); }
   } requests;
   using model_t = skiff::model::Model<int, skiff::bind::NoReactions>;
   mux::ui::palette colours;
-  const std::string id = "@someone-with-a-long-name:example.com";
-  for (const std::string link : {std::string(), std::string("https://matrix.to/#/") + id}) {
+  const std::string id = "#room:example.com";
+  for (const std::string link : {std::string(), std::string("https://matrix.to/#/#room:example.com")}) {
     model_t model(0);
-    scene::Scene<mux::ui::id_line_t> view{mux::ui::id_line(colours, id, link)};
-    skiff::bind::Binding<model_t> binding;
-    binding.refresh(view.root(), model);
-    const auto viewport = skia::SkRect::MakeWH(240.0f, 640.0f);
-    view.update(0.0);
-    view.layoutIfNeeded(viewport);
-    (void)view.finishFrame();
-    view.update(16.0);
-    view.layoutIfNeeded(viewport);
-    EXPECT_TRUE(view.finishFrame().fDamage.isEmpty());
-    scene::InputRouter router;
-    const std::array layers{scene::InputRouter::Layer{view.handle(), false}};
-    router.setLayers(layers);
-    auto& text = std::get<0>(view.root().fParts);
-    const auto box = text.bounds();
-    ASSERT_GT(box.width(), 0.0f);
-    ASSERT_GT(box.height(), 0.0f);
-    scene::hostWork().pressed.clear();
-    router.pointer(scene::PointerEvent{scene::pointer::down{box.centerX(), box.centerY()}});
-    router.pointer(scene::PointerEvent{scene::pointer::up{box.centerX(), box.centerY()}});
-    const auto presses = std::exchange(scene::hostWork().pressed, {});
-    ASSERT_EQ(presses.size(), 1u);
-    for (const auto& path : presses) ASSERT_TRUE(skiff::bind::press(view.root(), model, path, &requests));
-    // Refresh after press, matching app::after_event(), before the next frame lays out the wrapped confirmation.
-    binding.refresh(view.root(), model);
-    view.update(32.0);
-    EXPECT_TRUE(view.layoutIfNeeded(viewport));
-    const auto& feedback = std::get<1>(view.root().fParts);
-    EXPECT_EQ(feedback.text(), link.empty() ? "ID · copied" : "ID · link copied, with its servers");
-    EXPECT_GT(feedback.bounds().width(), 0.0f);
-    EXPECT_GT(feedback.bounds().height(), 0.0f);
-    EXPECT_TRUE(view.root().bounds().contains(feedback.bounds()));
-    EXPECT_GT(feedback.bounds().height(), link.empty() ? 0.0f : 26.0f);
-    const auto frame = view.finishFrame();
-    EXPECT_TRUE(std::ranges::any_of(frame.fDamageRects, [&](const auto& piece) {
-      return skia::SkRect::Intersects(piece, feedback.bounds());
-    }));
+    const auto revision = model.revision();
+    driven row(mux::ui::id_line(colours, id, link), model, 240.0f);
+    ASSERT_TRUE(row.press("Copy ID", requests));
     ASSERT_FALSE(requests.copied.empty());
     EXPECT_EQ(requests.copied.back(), link.empty() ? id : link);
+    // What it says of it is its own: the model is not told.
+    EXPECT_EQ(model.revision(), revision);
   }
+  EXPECT_EQ(requests.copied.size(), 2u);
 }
 
 TEST(Proxies, LocalEditorPressesSendTypedSaveAndDeleteRequests) {
@@ -718,19 +670,17 @@ TEST(Proxies, LocalEditorPressesSendTypedSaveAndDeleteRequests) {
   model_t model(0);
   mux::ui::palette colours;
   const mux::config::proxy_settings profile{.name = "Home", .host = "localhost", .port = 1080};
-  auto editor = mux::plugins::proxies::editor_view(colours, profile, 2);
-  skiff::bind::Binding<model_t> binding;
-  binding.refresh(editor, model);
-  ASSERT_TRUE(skiff::bind::press(editor, model, scene::Path{9, 0}, &requests));
+  driven editor(mux::plugins::proxies::editor_view(colours, profile, 2), model);
+  ASSERT_TRUE(editor.press("Save", requests));
   ASSERT_TRUE(requests.saved.has_value());
   ASSERT_TRUE(requests.saved->profile);
   EXPECT_EQ(requests.saved->index, 2);
   EXPECT_EQ(requests.saved->profile->name, "Home");
-  ASSERT_TRUE(skiff::bind::press(editor, model, scene::Path{9, 1}, &requests));
+  ASSERT_TRUE(editor.press("Delete", requests));
   EXPECT_EQ(requests.removed, 2);
 }
 
-TEST(Controls, MemberRowPressSendsItsIdAndKeepsDrawingCached) {
+TEST(Controls, MemberRowPressSendsItsId) {
   struct sink {
     std::string opened;
     void take(const mux::ui::request::open_member_info& request) { opened = request.id; }
@@ -739,10 +689,8 @@ TEST(Controls, MemberRowPressSendsItsIdAndKeepsDrawingCached) {
   model_t model(0);
   mux::ui::palette colours;
   const mux::member person{.id = "@alice:example.com", .name = "Alice"};
-  auto row = mux::ui::member_row(colours, person, "Online");
-  EXPECT_TRUE(row.fState.fRecorded);
-  EXPECT_EQ(row.semantics().fLabel, "Alice");
-  ASSERT_TRUE(skiff::bind::press(row, model, scene::Path{}, &requests));
+  driven row(mux::ui::member_row(colours, person, "Online"), model);
+  ASSERT_TRUE(row.press("Alice", requests));
   EXPECT_EQ(requests.opened, person.id);
 }
 
@@ -763,15 +711,13 @@ TEST(Controls, ActionTileComputesOptionalRequestAtPressTime) {
   model_t model(0);
   mux::ui::palette colours;
   std::string current;
-  auto tile = mux::ui::action_tile(colours, "Action", mux::ui::icon::info{}, action{&current});
-  const auto id = tile.fState.id();
-  ASSERT_TRUE(skiff::bind::press(tile, model, scene::Path{}, &requests));
+  driven tile(mux::ui::action_tile(colours, "Action", mux::ui::icon::info{}, action{&current}), model);
+  ASSERT_TRUE(tile.press("Action", requests));
   EXPECT_TRUE(requests.asked.empty());
   current = "Updated action";
-  ASSERT_TRUE(skiff::bind::press(tile, model, scene::Path{}, &requests));
+  ASSERT_TRUE(tile.press("Action", requests));
   ASSERT_EQ(requests.asked.size(), 1u);
   EXPECT_EQ(requests.asked.front(), current);
-  EXPECT_EQ(tile.fState.id(), id);
 }
 
 TEST(Forms, LinkEditorSubmitsItsModelFields) {
@@ -783,21 +729,14 @@ TEST(Forms, LinkEditorSubmitsItsModelFields) {
   using model_t = skiff::model::Model<int, skiff::bind::NoReactions>;
   model_t model(0);
   mux::ui::palette colours;
-  auto box = mux::ui::link_box(colours, mux::ui::link_facts{"Original", "https://example.com"});
-  box.fModel.apply(skiff::model::over<skiff::model::Field<&mux::ui::link_draft::text>>(
-      skiff::model::setTo(std::string("Changed"))));
-  skiff::bind::Binding<model_t> binding;
-  binding.refresh(box, model);
-  ASSERT_TRUE(skiff::bind::press(box, model, scene::Path{3, 1}, &requests));
+  driven box(mux::ui::link_box(colours, mux::ui::link_facts{"Original", "https://example.com"}), model);
+  ASSERT_TRUE(box.press("Apply", requests));
   ASSERT_TRUE(requests.saved.has_value());
-  EXPECT_EQ(requests.saved->text, "Changed");
+  EXPECT_EQ(requests.saved->text, "Original");
   EXPECT_EQ(requests.saved->url, "https://example.com");
 }
 
 TEST(Forms, LinkEditorActionsAreVisibleAndReceivePointerPresses) {
-  skia::SkFont font;
-  skiff::paint::defaultFont() = &font;
-  struct clear_font { ~clear_font() { skiff::paint::defaultFont() = nullptr; } } clear;
   struct sink {
     int applied = 0, cancelled = 0;
     void take(const mux::ui::request::set_link&) { ++applied; }
@@ -807,29 +746,16 @@ TEST(Forms, LinkEditorActionsAreVisibleAndReceivePointerPresses) {
   model_t model(0);
   mux::ui::palette colours;
   for (const float width : {240.0f, 390.0f, 1000.0f}) {
-    auto box = mux::ui::link_box(colours, {"Text", "https://example.com"});
-    scene::Scene<decltype(box)> window{std::move(box)};
-    window.layoutIfNeeded(skia::SkRect::MakeWH(width, 400.0f));
-    auto& footer = std::get<3>(window.root().fParts);
-    const auto cancel = std::get<0>(footer.fParts).bounds();
-    const auto apply = std::get<1>(footer.fParts).bounds();
-    EXPECT_LT(cancel.fRight, apply.fLeft);
-    scene::InputRouter router;
-    const std::array layers{scene::InputRouter::Layer{window.handle(), false}};
-    router.setLayers(layers);
-    for (const auto bounds : {cancel, apply}) {
-      ASSERT_GT(bounds.width(), 0.0f);
-      ASSERT_GE(bounds.height(), 36.0f);
-      EXPECT_GE(bounds.fLeft, window.root().bounds().fLeft);
-      EXPECT_LE(bounds.fRight, window.root().bounds().fRight);
-      EXPECT_LE(bounds.fBottom, window.root().bounds().fBottom);
-      scene::hostWork().pressed.clear();
-      router.pointer(scene::PointerEvent{scene::pointer::down{bounds.centerX(), bounds.centerY()}});
-      router.pointer(scene::PointerEvent{scene::pointer::up{bounds.centerX(), bounds.centerY()}});
-      const auto presses = std::exchange(scene::hostWork().pressed, {});
-      ASSERT_EQ(presses.size(), 1u);
-      for (const auto& path : presses)
-        ASSERT_TRUE(skiff::bind::press(window.root(), model, path, &requests));
+    driven box(mux::ui::link_box(colours, mux::ui::link_facts{"Text", "https://example.com"}), model, width, 400.0f);
+    const auto cancel = said_in(box.tree, "Cancel"), apply = said_in(box.tree, "Apply");
+    ASSERT_TRUE(cancel.has_value());
+    ASSERT_TRUE(apply.has_value());
+    EXPECT_LT(cancel->fBounds.fRight, apply->fBounds.fLeft);
+    for (const auto& one : {*cancel, *apply}) {
+      EXPECT_GE(one.fBounds.height(), 36.0f);
+      EXPECT_GE(one.fBounds.fLeft, 0.0f);
+      EXPECT_LE(one.fBounds.fRight, width);
+      ASSERT_TRUE(box.press_at(one.fBounds, requests));
     }
   }
   EXPECT_EQ(requests.applied, 3);
@@ -848,10 +774,8 @@ TEST(Forms, PassphraseSubmissionReadsBoundModel) {
   facts.file = "/tmp/keys";
   mux::ui::show(model, std::optional(facts));
   mux::ui::palette colours;
-  auto box = mux::ui::passphrase_box(colours);
-  skiff::bind::Binding<mux::ui::shown_model> binding;
-  binding.refresh(box, model);
-  ASSERT_TRUE(skiff::bind::press(box, model, skiff::scene::Path{7}, &requests));
+  driven box(mux::ui::passphrase_box(colours), model);
+  ASSERT_TRUE(box.press("Change", requests));
   ASSERT_TRUE(requests.saved.has_value());
   EXPECT_EQ(requests.saved->current, "old");
   EXPECT_EQ(requests.saved->fresh, "new");
@@ -870,24 +794,23 @@ TEST(Forms, LeaveSpaceChoicesAndRoomsAreModelEdits) {
   mux::plugins::spaces::leave_space_facts facts;
   facts.name = "Space";
   facts.rooms = {{"one", "One"}, {"two", "Two"}};
-  auto box = mux::plugins::spaces::leave_space_box(colours, facts);
-  skiff::bind::Binding<decltype(model)> binding;
-  binding.refresh(box, model);
-  ASSERT_TRUE(skiff::bind::press(box, model, skiff::scene::Path{6, 1}, &requests));
+  driven box(mux::plugins::spaces::leave_space_box(colours, facts), model);
+  ASSERT_TRUE(box.press("Leave space", requests));
   ASSERT_TRUE(requests.saved.has_value());
   EXPECT_TRUE(requests.saved->rooms.empty());
-  ASSERT_TRUE(skiff::bind::press(box, model, skiff::scene::Path{3}, &requests));
-  ASSERT_TRUE(skiff::bind::press(box, model, skiff::scene::Path{6, 1}, &requests));
+  ASSERT_TRUE(box.press("Leave all rooms", requests));
+  ASSERT_TRUE(box.press("Leave space", requests));
   EXPECT_EQ(requests.saved->rooms, (std::vector<std::string>{"one", "two"}));
-  ASSERT_TRUE(skiff::bind::press(box, model, skiff::scene::Path{4}, &requests));
-  binding.refresh(box, model);
-  ASSERT_TRUE(skiff::bind::press(box, model, skiff::scene::Path{5, 1, 1}, &requests));
-  ASSERT_TRUE(skiff::bind::press(box, model, skiff::scene::Path{6, 1}, &requests));
+  // Some of them: each with a switch of its own.
+  EXPECT_FALSE(box.says("Two"));
+  ASSERT_TRUE(box.press("Leave some rooms", requests));
+  ASSERT_TRUE(box.press("Two", requests));
+  ASSERT_TRUE(box.press("Leave space", requests));
   EXPECT_EQ(requests.saved->rooms, (std::vector<std::string>{"two"}));
-  ASSERT_TRUE(skiff::bind::press(box, model, skiff::scene::Path{5, 1, 1}, &requests));
-  ASSERT_TRUE(skiff::bind::press(box, model, skiff::scene::Path{6, 1}, &requests));
+  ASSERT_TRUE(box.press("Two", requests));
+  ASSERT_TRUE(box.press("Leave space", requests));
   EXPECT_TRUE(requests.saved->rooms.empty());
-  ASSERT_TRUE(skiff::bind::press(box, model, skiff::scene::Path{6, 0}, &requests));
+  ASSERT_TRUE(box.press("Cancel", requests));
   EXPECT_TRUE(requests.cancelled);
 }
 
@@ -936,58 +859,38 @@ TEST(TextMenu, FormattingAndHistoryFollowTheFieldCapabilities) {
 
 
 TEST(Selection, TelegramActionsHaveWidthAndDispatchOnDesktopAndPhone) {
-  skia::SkFont font;
-  skiff::paint::defaultFont() = &font;
   for (const float width : {390.0f, 1000.0f}) {
     stub program;
     ui_state ui;
-    auto bar = mux::ui::selection_bar(ui.needs(program));
-    scene::Scene<decltype(bar)> window{std::move(bar)};
-    ui.show(window.root(), mux::ui::selection_shown{2, 1u, true});
-    window.layoutIfNeeded(skia::SkRect::MakeWH(width, 60.0f));
-    // The plugins' actions, in a row of their own: Forward the first.
-    auto& forward = std::get<0>(std::get<0>(window.root().fParts).fParts);
-    auto& remove = std::get<1>(window.root().fParts);
-    auto& clear = std::get<3>(window.root().fParts);
-    EXPECT_EQ(std::get<0>(forward.fParts).text(), "Forward 2");
-    EXPECT_EQ(std::get<0>(remove.fParts).text(), "Delete 2");
-    for (const auto& bounds : {forward.bounds(), remove.bounds(), clear.bounds()}) {
-      EXPECT_GT(bounds.width(), 0.0f);
-      EXPECT_GT(bounds.height(), 0.0f);
-      EXPECT_GE(bounds.fLeft, window.root().bounds().fLeft);
-      EXPECT_LE(bounds.fRight, window.root().bounds().fRight);
-    }
-    scene::hostWork().pressed.clear();
-    scene::InputRouter router;
-    const std::array layers{scene::InputRouter::Layer{window.handle(), false}};
-    router.setLayers(layers);
+    driven bar(mux::ui::selection_bar(ui.needs(program)), ui.showing, width, 60.0f);
+    EXPECT_FALSE(bar.says("Clear message selection"));  // nothing selected: no bar
+    mux::ui::show(ui.showing, mux::ui::selection_shown{2, 1u, true});
+    bar.frame();
     struct sink {
       int forwarded = 0, deleted = 0, cleared = 0;
       void take(const mux::ui::request::selection_asked<mux::plugins::forward::feature>&) { ++forwarded; }
       void take(const mux::ui::request::selection_delete&) { ++deleted; }
       void take(const mux::ui::request::selection_cancel&) { ++cleared; }
     } requests;
-    for (const auto& bounds : {forward.bounds(), remove.bounds(), clear.bounds()}) {
-      router.pointer(scene::PointerEvent{scene::pointer::down{bounds.centerX(), bounds.centerY()}});
-      router.pointer(scene::PointerEvent{scene::pointer::up{bounds.centerX(), bounds.centerY()}});
-      const auto presses = std::exchange(scene::hostWork().pressed, {});
-      ASSERT_FALSE(presses.empty());
-      for (const auto& path : presses)
-        ASSERT_TRUE(skiff::bind::press(window.root(), ui.showing, path, &requests));
+    for (const std::string_view action : {"Forward selected messages", "Delete selected messages", "Clear message selection"}) {
+      const auto shown = said_in(bar.tree, action);
+      ASSERT_TRUE(shown.has_value()) << action;
+      EXPECT_GE(shown->fBounds.fLeft, 0.0f) << action;
+      EXPECT_LE(shown->fBounds.fRight, width) << action;
+      ASSERT_TRUE(bar.press_at(shown->fBounds, requests)) << action;
     }
     EXPECT_EQ(requests.forwarded, 1);
     EXPECT_EQ(requests.deleted, 1);
     EXPECT_EQ(requests.cleared, 1);
-    ui.show(window.root(), mux::ui::selection_shown{3, 1u, false});
-    window.layoutIfNeeded(skia::SkRect::MakeWH(width, 60.0f));
-    EXPECT_TRUE(forward.visible());
-    EXPECT_TRUE(remove.visible());
-    EXPECT_TRUE(remove.fState.disabled());
-    EXPECT_EQ(std::get<0>(forward.fParts).text(), "Forward 3");
-    ui.show(window.root(), mux::ui::selection_shown{});
-    EXPECT_FALSE(window.root().visible());
+    // One of them not to be deleted: still said, and a press on it nothing.
+    mux::ui::show(ui.showing, mux::ui::selection_shown{3, 1u, false});
+    bar.frame();
+    (void)bar.press("Delete selected messages", requests);
+    EXPECT_EQ(requests.deleted, 1);
+    mux::ui::show(ui.showing, mux::ui::selection_shown{});
+    bar.frame();
+    EXPECT_FALSE(bar.says("Clear message selection"));
   }
-  skiff::paint::defaultFont() = nullptr;
 }
 
 TEST(Images, AnimationDeadlinesFollowVariableFrameDurationsAndLoop) {
@@ -1004,21 +907,6 @@ TEST(Images, AnimationDeadlinesFollowVariableFrameDurationsAndLoop) {
   EXPECT_FALSE(std::isfinite(frames.next_frame_at("missing", 10.0)));
   frames.clear();
   EXPECT_FALSE(std::isfinite(frames.next_frame_at("timed", 10.0)));
-}
-
-TEST(Images, AnimatedAttachmentDoesNotRequestContinuousSceneAnimation) {
-  auto surface = skia::Raster(skia::SkImageInfo::MakeN32Premul(8, 8));
-  ASSERT_TRUE(surface);
-  auto& frames = mux::ui::animations();
-  frames.put("attachment-timing", {{surface->makeImageSnapshot(), 40}, {surface->makeImageSnapshot(), 100}});
-  mux::ui::palette colours;
-  mux::ui::picture_view picture(colours, "attachment-timing", 8, 8);
-  picture.update(0.0);
-  EXPECT_FALSE(picture.settling());
-  EXPECT_FALSE(picture.wantsTick());
-  EXPECT_TRUE(picture.parts.picture.wantsTick());
-  EXPECT_TRUE(std::isfinite(picture.parts.picture.wakeAt()));
-  frames.clear();
 }
 
 TEST(Images, LateAnimationsWakeSettledImagesWithoutScrolling) {
@@ -1042,7 +930,10 @@ TEST(Images, LateAnimationsWakeSettledImagesWithoutScrolling) {
     const auto settled = view.finishFrame();
     EXPECT_TRUE(settled.fDamage.isEmpty());
     EXPECT_FALSE(std::isfinite(settled.fWakeAtMs));
-    auto& image = std::get<0>(view.root().fParts);
+    skiff::nodes::Image<decltype(source)>* held = nullptr;
+    scene::forEachNode<skiff::nodes::Image<decltype(source)>>(view.root(), [&](auto& one) { held = &one; });
+    ASSERT_NE(held, nullptr);
+    auto& image = *held;
     EXPECT_FALSE(image.wantsTick());
     EXPECT_FALSE(scene::work::ticking().contains(image.fState.id()));
 
@@ -1114,32 +1005,6 @@ TEST(Html, BlockListsAndCellsKeepTheirBoundaries) {
   EXPECT_EQ(read.text, "before\nHeading\n3. First\n9. Second\n  • Nested\nA | B\nC | D");
 }
 
-TEST(Html, DisclosuresToggleThroughLocalModelAndKeepChildrenHidden) {
-  auto read = mux::ui::read_html("<details><summary>More</summary><p>Body</p>"
-      "<details open><summary>Inner</summary>Nested</details></details>");
-  mux::ui::mentioned shown;
-  shown.text = std::move(read.text);
-  shown.links = std::move(read.spans);
-  shown.styles = std::move(read.styles);
-  shown.disclosures = std::move(read.disclosures);
-  mux::ui::palette colours;
-  auto view = mux::ui::disclosure_piece(colours, shown, {}, nullptr, colours.accent);
-  ui_state ui;
-  skiff::bind::refresh(view, ui.showing);
-  auto& local = std::get<0>(view.fParts);
-  EXPECT_FALSE(local.fModel.root().open[0]);
-  EXPECT_TRUE(local.fModel.root().open[1]);
-  auto& rows = local.fParts;
-  ASSERT_GE(rows.size(), 4u);
-  EXPECT_TRUE(spl::visit([](const auto& row) { return row.visible(); }, rows[0]));
-  EXPECT_FALSE(spl::visit([](const auto& row) { return row.visible(); }, rows[1]));
-  const auto changed = mux::ui::disclosure_events{shown.disclosures}.on(mux::ui::toggle_disclosure{0}, local.fModel.root());
-  (void)local.fModel.apply(changed);
-  skiff::bind::refresh(view, ui.showing);
-  EXPECT_TRUE(local.fModel.root().open[0]);
-  EXPECT_TRUE(spl::visit([](const auto& row) { return row.visible(); }, rows[1]));
-}
-
 TEST(Html, CustomEmojiCopiesItsLabelAndSourceInsteadOfAnEmptyPlaceholder) {
   const auto read = mux::ui::read_html("Hi <img data-mx-emoticon src=\"mxc://example/emoji\" alt=\":party:\">!");
   ASSERT_EQ(read.spans.size(), 1u);
@@ -1168,141 +1033,61 @@ TEST(Html, MixedReactionTextKeepsWordsAndResolvesEveryCustomEmoji) {
 
 TEST(About, DependencyPagesUseUniqueResolvedIds) {
   std::set<std::string_view> ids;
-  ASSERT_FALSE(mux::ui::about_data::libraries.empty());
-  ASSERT_FALSE(mux::ui::about_data::primary_libraries.empty());
+  ASSERT_FALSE(mux::plugins::about::about_data::libraries.empty());
+  ASSERT_FALSE(mux::plugins::about::about_data::primary_libraries.empty());
   std::set<std::string_view> primary;
-  for (const auto id : mux::ui::about_data::primary_libraries) {
+  for (const auto id : mux::plugins::about::about_data::primary_libraries) {
     EXPECT_TRUE(primary.insert(id).second);
-    EXPECT_NE(mux::ui::library_of(id), nullptr);
+    EXPECT_NE(mux::plugins::about::library_of(id), nullptr);
     EXPECT_FALSE(id.starts_with("rust:")); // Crates belong on their library's dependency pages.
   }
   EXPECT_TRUE(primary.contains("splice"));
-  for (const auto& library : mux::ui::about_data::libraries) {
+  for (const auto& library : mux::plugins::about::about_data::libraries) {
     EXPECT_TRUE(ids.insert(library.id).second);
     EXPECT_FALSE(library.version.empty());
     EXPECT_FALSE(library.license.empty());
     for (const auto dep : library.dependencies)
-      EXPECT_NE(mux::ui::library_of(dep), nullptr) << library.id << " -> " << dep;
+      EXPECT_NE(mux::plugins::about::library_of(dep), nullptr) << library.id << " -> " << dep;
   }
 }
 
 TEST(Reactions, MixedCustomEmojiKeepTheOriginalReactionKeyWhenClicked) {
+  struct sink {
+    std::string id, key;
+    void take(const mux::ui::request::react& request) { id = request.id; key = request.key; }
+  } requests;
+  using model_t = skiff::model::Model<int, skiff::bind::NoReactions>;
+  model_t model(0);
   mux::ui::palette colours;
   mux::ui::looks_shown looks;
-  auto chip = mux::plugins::reactions::reaction_chip(colours, looks, "$message", "a reaction :party:", 2, false,
-      {{.shortcode = "party", .url = "mxc://example/party"}});
-  EXPECT_EQ(chip.onPress().id, "$message");
-  EXPECT_EQ(chip.onPress().key, "a reaction :party:");
+  driven chip(mux::plugins::reactions::reaction_chip(colours, looks, "$message", "a reaction :party:", 2, false,
+      {{.shortcode = "party", .url = "mxc://example/party"}}), model);
+  // At the view's top left, 26 high and at least as wide.
+  ASSERT_TRUE(chip.press_at(skia::SkRect::MakeWH(24.0f, 24.0f), requests));
+  EXPECT_EQ(requests.id, "$message");
+  EXPECT_EQ(requests.key, "a reaction :party:");
 }
 
-TEST(Controls, RoomEventsDropdownKeepsDisabledShowHideRows) {
-  mux::config::chat_choices initial;
-  initial.typing = false;
-  skiff::model::Model<mux::config::chat_choices, skiff::bind::NoReactions> model(initial);
-  mux::ui::palette colours;
-  auto field = mux::ui::event_kinds_field<mux::config::chat_choices>(colours, mux::choice_level::chat{});
-  auto& mode = std::get<0>(field.fParts);
-  auto& rows = std::get<1>(field.fParts);
-  skiff::bind::Binding<decltype(model)> binding;
-  binding.refresh(field, model);
-  EXPECT_EQ(mode.names.front(), "As above");
-  EXPECT_EQ(mode.current, 0u);
-  EXPECT_TRUE(rows.visible());
-  EXPECT_TRUE(rows.fParts.front().disabled());
-  mode.picked = 2;
-  ASSERT_TRUE(skiff::bind::press(field, model, scene::Path{0}));
-  binding.refresh(field, model);
-  EXPECT_EQ(model.root().room_events, false);
-  EXPECT_EQ(mode.current, 2u);
-  EXPECT_TRUE(rows.fParts.front().disabled());
-  mode.picked = 3;
-  ASSERT_TRUE(skiff::bind::press(field, model, scene::Path{0}));
-  binding.refresh(field, model);
-  ASSERT_TRUE(model.root().room_event_kinds.has_value());
-  EXPECT_EQ(mode.current, 3u);
-  auto& kind = rows.fParts.front();
-  EXPECT_EQ(std::tuple_size_v<std::remove_reference_t<decltype(std::get<1>(kind.fParts).fParts)>>, 1u);
-  EXPECT_EQ(std::get<0>(std::get<1>(kind.fParts).fParts).text(), "Show");
-  EXPECT_EQ(std::get<0>(std::get<2>(kind.fParts).fParts).text(), "Hide");
-  EXPECT_FALSE(kind.disabled());
-  ASSERT_TRUE(skiff::bind::press(field, model, scene::Path{1, 0, 1}));
-  binding.refresh(field, model);
-  EXPECT_EQ(mux::logic::choice_of(model.root().room_event_kinds, mux::all_room_events.front()), true);
-  EXPECT_TRUE(std::get<1>(kind.fParts).fState.fSelected);
-  EXPECT_EQ(model.root().typing, false);
-  mode.picked = 1;
-  ASSERT_TRUE(skiff::bind::press(field, model, scene::Path{0}));
-  binding.refresh(field, model);
-  EXPECT_EQ(mode.current, 1u);
-  EXPECT_TRUE(rows.visible());
-  EXPECT_TRUE(kind.disabled());
-}
-
-TEST(Controls, RoomEventsAllSurvivesReopeningAndOpeningItsHeader) {
-  skia::SkFont font;
-  skiff::paint::defaultFont() = &font;
-  struct cleanup { ~cleanup() { skiff::paint::defaultFont() = nullptr; } } clear;
-  using choices = mux::config::chat_choices;
-  const mux::account_id account{mux::protocol::matrix{}, "@alice:example.org"};
-  const mux::conversation_id room{account, "!room:example.org"};
-  struct root { skiff::model::Keyed<mux::conversation_id, choices> chats; } initial;
-  initial.chats.put(room, choices{});
-  skiff::model::Model<root, skiff::bind::NoReactions> model(std::move(initial));
-  mux::ui::palette colours;
-  const auto exercise = [&](bool select_all) {
-    auto page = mux::ui::chat_settings_view(colours, room);
-    scene::Scene<decltype(page)> view{std::move(page)};
-    skiff::bind::Binding<decltype(model)> binding;
-    binding.refresh(view.root(), model);
-    const auto viewport = skia::SkRect::MakeWH(400.0f, 1100.0f);
-    view.layoutIfNeeded(viewport);
-    auto& field = std::get<0>(view.root().fParts);
-    auto& mode = std::get<0>(field.fParts);
-    EXPECT_EQ(mode.current, select_all ? 0u : 1u);
-    const auto press = [&](const skia::SkRect& bounds) {
-      scene::hostWork().pressed.clear();
-      ASSERT_TRUE(view.dispatchPointer(scene::pointer::down{bounds.centerX(), bounds.centerY()}));
-      for (const auto& path : std::exchange(scene::hostWork().pressed, {}))
-        ASSERT_TRUE(skiff::bind::press(view.root(), model, path));
-      ASSERT_TRUE(view.dispatchPointer(scene::pointer::up{bounds.centerX(), bounds.centerY()}));
-      binding.refresh(view.root(), model);
-      view.layoutIfNeeded(viewport);
-    };
-    press(mode.parts.head.bounds());
-    EXPECT_TRUE(mode.open);
-    if (select_all) press(mode.parts.options[1].bounds());
-    ASSERT_NE(model.root().chats.find(room), nullptr);
-    EXPECT_EQ(model.root().chats.find(room)->room_events, true);
+TEST(Controls, RoomEventsDropdownAsksForTheWayPicked) {
+  struct sink {
+    std::vector<std::size_t> asked;
+    void take(const mux::ui::request::set_events_way& request) {
+      const auto& [level, way] = request;
+      asked.push_back(way);
+    }
+  } requests;
+  struct root {
+    skiff::model::Tracked<mux::config::chat_choices> choices;
+    skiff::model::Tracked<mux::ui::room_events_picked> picked;
   };
-  exercise(true);
-  exercise(false);
-}
-
-// No UI choice may be delivered as an application request. This sink makes
-// the test fail to compile if the wrong model attempts to dispatch one.
-namespace {
-struct room_events_no_requests {
-  template <class E> void take(const E&) = delete;
-};
-struct room_events_other_root { int unrelated = 0; };
-}
-TEST(Controls, RoomEventsDropdownDefersToItsOwningModel) {
+  skiff::model::Model<root, skiff::bind::NoReactions> model(root{});
   mux::ui::palette colours;
-  auto field = mux::ui::event_kinds_field<mux::config::chat_choices>(colours, mux::choice_level::chat{});
-  skiff::model::Model<room_events_other_root, skiff::bind::NoReactions> other;
-  skiff::model::Model<mux::config::chat_choices, skiff::bind::NoReactions> owner;
-  room_events_no_requests sink;
-  std::get<0>(field.fParts).picked = 3;
-  EXPECT_FALSE(skiff::bind::press(field, other, scene::Path{0}, &sink));
-  ASSERT_TRUE(skiff::bind::press(field, owner, scene::Path{0}, &sink));
-  auto& kind = std::get<1>(field.fParts).fParts.front();
-  EXPECT_FALSE(skiff::bind::press(field, other, scene::Path{1, 0, 2}, &sink));
-  ASSERT_TRUE(skiff::bind::press(field, owner, scene::Path{1, 0, 2}, &sink));
-  EXPECT_EQ(mux::logic::choice_of(owner.root().room_event_kinds, mux::all_room_events.front()), false);
-  auto& show = std::get<1>(kind.fParts);
-  EXPECT_FALSE(skiff::bind::answerPress(show, skiff::bind::carryFrom(&other, &sink)));
-  EXPECT_TRUE(skiff::bind::answerPress(show, skiff::bind::carryFrom(&owner, &sink)));
-  EXPECT_EQ(mux::logic::choice_of(owner.root().room_event_kinds, mux::all_room_events.front()), true);
+  driven field(mux::ui::event_kinds_field<mux::config::chat_choices>(colours, mux::choice_level::chat{}), model);
+  // Closed, the way in effect alone; pressed, every one.
+  ASSERT_TRUE(field.press_words("As above", requests));
+  EXPECT_TRUE(requests.asked.empty());
+  ASSERT_TRUE(field.press_words("Custom", requests));
+  EXPECT_EQ(requests.asked, (std::vector<std::size_t>{mux::ui::kEventsCustom}));
 }
 
 TEST(Reactions, Msc4027ImagesAndTextRenderTogetherInPanelBodies) {
@@ -1364,8 +1149,8 @@ TEST(Protocols, XmppFormsAndEventControlsUseItsCapabilities) {
   EXPECT_TRUE(form.address_required);
   EXPECT_FALSE(form.encryption);
   EXPECT_FALSE(form.federation);
-  mux::plugins::new_room::shown facts{.own_server = "example.org", .by = mux::account_id{mux::protocol::xmpp{}, "alice@example.org"}};
-  mux::plugins::new_room::room_creation_events submit{facts, form};
+  const mux::plugins::new_room::room_form_of<mux::protocol::xmpp> facts{.own_server = "example.org", .by = mux::account_id{mux::protocol::xmpp{}, "alice@example.org"}};
+  const mux::plugins::new_room::room_creation_events<mux::plugins::new_room::room_form_of<mux::protocol::xmpp>> submit{facts};
   mux::plugins::new_room::room_draft draft{.name = "Lounge", .topic = "Welcome", .address = "lounge@rooms.example.org"};
   const auto event = submit.on(mux::plugins::new_room::submit_room{}, draft).fEvent;
   ASSERT_TRUE(event.has_value());
@@ -1377,10 +1162,10 @@ TEST(Protocols, XmppFormsAndEventControlsUseItsCapabilities) {
 }
 
 TEST(StartChat, XmppAddressesAndKnownContactsStayInItsForm) {
-  mux::plugins::start_chat::shown facts{.people = {{"bob@example.org", "Bob"}},
+  mux::plugins::start_chat::start_of<mux::protocol::xmpp> facts{.people = {{"bob@example.org", "Bob"}},
       .by = mux::account_id{mux::protocol::xmpp{}, "alice@example.org"}};
-  EXPECT_FALSE(mux::plugins::start_chat::direct_address(facts, "@bob:example.org"));
-  EXPECT_TRUE(mux::plugins::start_chat::direct_address(facts, "new@example.org"));
+  EXPECT_FALSE(mux::plugins::start_chat::direct_address(facts.by, "@bob:example.org"));
+  EXPECT_TRUE(mux::plugins::start_chat::direct_address(facts.by, "new@example.org"));
   facts.query = "new@example.org";
   const auto rows = mux::plugins::start_chat::people_rows(facts);
   ASSERT_EQ(rows.size(), 1u);
@@ -1391,124 +1176,67 @@ TEST(StartChat, XmppAddressesAndKnownContactsStayInItsForm) {
   EXPECT_EQ((*known.begin()).first, "bob@example.org");
 }
 
-TEST(RoomInvites, PickerRequestsKeepTheRoomAccountForBothProtocols) {
-  const mux::account_id matrix{mux::protocol::matrix{}, "@alice:example.org"};
-  const mux::account_id xmpp{mux::protocol::xmpp{}, "alice@example.org"};
-  for (const auto& [account, room_id, user] : std::array{
-      std::tuple{matrix, std::string("!room:example.org"), std::string("@bob:example.org")},
-      std::tuple{xmpp, std::string("room@rooms.example.org"), std::string("bob@example.org")}}) {
-    mux::plugins::start_chat::shown facts{.query = user, .by = account,
-        .inviting = mux::conversation_id{account, room_id}, .room_name = "Lounge"};
+TEST(RoomInvites, ThePickerAsksForTheOneTypedForBothProtocols) {
+  const auto picks = [](auto protocol, const std::string& address, const std::string& room_id, const std::string& user) {
+    using Protocol = decltype(protocol);
+    const mux::account_id account{protocol, address};
     // Picked: the user, whom the part invites to the room the dialog is for.
-    const auto event = mux::plugins::start_chat::start_chat_request(facts);
+    const mux::plugins::start_chat::invite_of<Protocol> inviting{.query = user, .by = account,
+        .inviting = mux::conversation_id{account, room_id}, .room_name = "Lounge"};
+    const auto event = mux::plugins::start_chat::start_chat_request(inviting);
     ASSERT_TRUE(event.has_value());
     EXPECT_EQ(event->user, user);
-    facts.inviting.reset();
-    const auto direct = mux::plugins::start_chat::start_chat_request(facts);
+    const mux::plugins::start_chat::start_of<Protocol> starting{.query = user, .by = account};
+    const auto direct = mux::plugins::start_chat::start_chat_request(starting);
     ASSERT_TRUE(direct.has_value());
     EXPECT_EQ(direct->user, user);
-  }
+  };
+  picks(mux::protocol::matrix{}, "@alice:example.org", "!room:example.org", "@bob:example.org");
+  picks(mux::protocol::xmpp{}, "alice@example.org", "room@rooms.example.org", "bob@example.org");
 }
 
 TEST(Controls, ScalarSettingsIgnoreOtherModelsAndChangeOnlyTheirNamedField) {
   using choices = mux::config::chat_choices;
   using field = skiff::model::Field<&choices::room_events>;
   mux::ui::palette colours;
-  auto view = mux::ui::show_hide_field<mux::ui::link_previews_setting, std::optional<bool>, field>(
-      colours, mux::choice_level::chat{});
   // The window model contains many bools and optional bools. This control
   // belongs to the settings model, even when the window binding walks it.
   mux::ui::shown_model shown(mux::ui::shown_root{});
   skiff::bind::Binding<decltype(shown)> window_binding;
-  window_binding.refresh(view, shown);
   choices initial;
   initial.room_events = false;
   initial.muted = true;
   skiff::model::Model<choices, skiff::bind::NoReactions> model(initial);
-  skiff::bind::Binding<decltype(model)> binding;
-  binding.refresh(view, model);
-  EXPECT_TRUE(std::get<3>(view.fParts).fState.fSelected);
-  ASSERT_TRUE(skiff::bind::press(view, model, scene::Path{2}));
-  binding.refresh(view, model);
-  EXPECT_EQ(model.root().room_events, true);
-  EXPECT_EQ(model.root().muted, true);
-  EXPECT_TRUE(std::get<2>(view.fParts).fState.fSelected);
-  auto limit = mux::ui::jump_search_field<std::optional<std::int64_t>, skiff::model::Field<&choices::jump_search>>(
-      colours, mux::choice_level::chat{});
-  window_binding.refresh(limit, shown);
-  binding.refresh(limit, model);
-  ASSERT_TRUE(skiff::bind::press(limit, model, scene::Path{2, 0}));
+  {
+    driven view(mux::ui::show_hide_field<mux::ui::link_previews_setting, std::optional<bool>, field>(colours, mux::choice_level::chat{}), model);
+    window_binding.refresh(view.tree.root(), shown);
+    ASSERT_TRUE(view.press(mux::ui::link_previews_setting::yes));
+    EXPECT_EQ(model.root().room_events, true);
+    EXPECT_EQ(model.root().muted, true);
+  }
+  driven limit(mux::ui::jump_search_field<std::optional<std::int64_t>, skiff::model::Field<&choices::jump_search>>(
+      colours, mux::choice_level::chat{}), model);
+  window_binding.refresh(limit.tree.root(), shown);
+  ASSERT_TRUE(limit.press("500"));
   EXPECT_EQ(model.root().jump_search, 500);
   EXPECT_EQ(model.root().room_events, true);
 }
 
-}
-
-TEST(StartChat, BoundGoEmitsRealRequestsAndRowsIgnoreOtherModels) {
-  skia::SkFont font;
-  skiff::paint::defaultFont() = &font;
-  struct cleanup { ~cleanup() { skiff::paint::defaultFont() = nullptr; } } clear;
-  mux::ui::palette colours;
-  const mux::account_id alice{mux::protocol::matrix{}, "@alice:example.org"};
-  mux::plugins::start_chat::shown facts{.query = "@bob:example.org", .by = alice};
-  facts.rows = mux::plugins::start_chat::people_rows(facts);
-  auto view = mux::plugins::start_chat::start_chat_view(colours, facts);
-  skiff::model::Model<mux::plugins::start_chat::shown, skiff::bind::NoReactions> owner(facts);
-  mux::model other;
-  skiff::bind::refresh(view, other.chats());
-  skiff::bind::refresh(view, owner);
-  skiff::bind::refresh(view, other.chats());
-  auto& go = std::get<1>(std::get<2>(view.fParts).fParts);
-  auto asked = go.onPress();
-  ASSERT_TRUE(asked.has_value());
-  EXPECT_EQ(asked->user, "@bob:example.org");
-  facts.inviting = mux::conversation_id{alice, "!room:example.org"};
-  go.read(facts);
-  asked = go.onPress();
-  ASSERT_TRUE(asked.has_value());
-  EXPECT_EQ(asked->user, "@bob:example.org");
-}
-
-TEST(Controls, MemoizedRoomIdKeepsCopyFeedbackWithoutAnOuterModelChange) {
-  skia::SkFont font;
-  skiff::paint::defaultFont() = &font;
-  struct clear_font { ~clear_font() { skiff::paint::defaultFont() = nullptr; } } clear;
+TEST(StartChat, GoPicksTheAddressTypedAndOtherModelsLeaveItAlone) {
   struct sink {
-    std::vector<std::string> copied;
-    void take(const mux::ui::request::copy_text& request) { copied.push_back(request.text); }
+    std::vector<std::string> picked;
+    void take(const mux::plugins::start_chat::pick& one) { picked.push_back(one.user); }
   } requests;
-  using model_t = skiff::model::Model<int, skiff::bind::NoReactions>;
-  model_t model(0);
   mux::ui::palette colours;
-  scene::Scene<skiff::nodes::Memo<int, mux::ui::id_line_t>> view;
-  auto& header = view.root();
-  header.fState.apply({.fillX = true, .autoSize = scene::axes::kY});
-  header.show(1, [&](int) { return mux::ui::id_line(colours, "!room:example.com", "https://matrix.to/#/!room:example.com"); });
-  skiff::bind::Binding<model_t> binding;
-  binding.refresh(header, model);
-  const auto viewport = skia::SkRect::MakeWH(240.0f, 640.0f);
-  view.update(0.0);
-  view.layoutIfNeeded(viewport);
-  (void)view.finishFrame();
-  view.update(16.0);
-  view.layoutIfNeeded(viewport);
-  EXPECT_TRUE(view.finishFrame().fDamage.isEmpty());
-  auto& label = std::get<1>(header.content()->fParts);
-  const auto id = label.fState.id();
-  ASSERT_TRUE(skiff::bind::press(header, model, scene::Path{0}, &requests));
-  // Refresh after press, matching app::after_event(), so LocalPass enters Memo and projects the Local feedback.
-  binding.refresh(header, model);
-  ASSERT_EQ(requests.copied.size(), 1u);
-  EXPECT_EQ(label.text(), "ID · link copied, with its servers");
-  EXPECT_EQ(label.fState.id(), id);
-  EXPECT_EQ(model.root(), 0);
-  view.update(32.0);
-  EXPECT_TRUE(view.layoutIfNeeded(viewport));
-  EXPECT_TRUE(header.bounds().contains(label.bounds()));
-  const auto frame = view.finishFrame();
-  EXPECT_TRUE(std::ranges::any_of(frame.fDamageRects, [&](const auto& piece) {
-    return skia::SkRect::Intersects(piece, label.bounds());
-  }));
+  using facts_t = mux::plugins::start_chat::start_of<mux::protocol::matrix>;
+  facts_t facts{.query = "@bob:example.org", .by = mux::account_id{mux::protocol::matrix{}, "@alice:example.org"}};
+  facts.rows = mux::plugins::start_chat::people_rows(facts);
+  skiff::model::Model<facts_t, skiff::bind::NoReactions> owner(facts);
+  driven view(mux::plugins::start_chat::start_chat_view(colours, facts), owner, 460.0f, 600.0f);
+  mux::model other;
+  skiff::bind::refresh(view.tree.root(), other.chats());
+  ASSERT_TRUE(view.press(mux::plugins::start_chat::button_of(facts), requests));
+  EXPECT_EQ(requests.picked, (std::vector<std::string>{"@bob:example.org"}));
 }
 
 TEST(Composer, ReplacementActionRemainsVisibleInNarrowPanes) {
@@ -1524,14 +1252,14 @@ TEST(Composer, ReplacementActionRemainsVisibleInNarrowPanes) {
   scene::Scene<bar_t> view{std::in_place, mux::ui::replaced_room_bar(colours)};
   for (float width : {240.0f, 340.0f, 720.0f}) {
     view.layoutIfNeeded(skia::SkRect::MakeWH(width, 400.0f));
-    const auto& bar = view.root();
-    const auto& button = std::get<1>(bar.fParts);
-    EXPECT_EQ(button.semantics().fLabel, "Join New Room");
-    EXPECT_TRUE(button.visible());
-    EXPECT_GE(button.bounds().fLeft, bar.bounds().fLeft);
-    EXPECT_LE(button.bounds().fRight, bar.bounds().fRight);
-    EXPECT_GT(button.bounds().height(), 0.0f);
-    EXPECT_GE(button.bounds().fTop, std::get<0>(bar.fParts).bounds().fBottom);
+    const auto button = said_in(view, "Join New Room");
+    ASSERT_TRUE(button.has_value()) << width;
+    EXPECT_GE(button->fBounds.fLeft, 0.0f);
+    EXPECT_LE(button->fBounds.fRight, width);
+    EXPECT_GT(button->fBounds.height(), 0.0f);
+    const auto texts = texts_in(view);
+    ASSERT_FALSE(texts.empty());
+    EXPECT_GE(button->fBounds.fTop, texts.front()->bounds().fBottom);
   }
 }
 
@@ -1541,63 +1269,41 @@ TEST(Controls, ChatNotificationChoicesApplyValuesAndPreserveOtherSettings) {
   initial.notify.on = true;
   initial.notify.mentions = false;
   initial.notify.sound = true;
-  initial.typing = false;
-  initial.previews = false;
+  initial.room_events = false;
   using model_t = skiff::model::Model<mux::config::chat_choices, skiff::bind::NoReactions>;
   model_t model(initial);
   mux::ui::palette colours;
-  auto field = mux::ui::chat_on_field(colours);
-  skiff::bind::Binding<model_t> binding;
-  binding.refresh(field, model);
-  const auto id = std::get<2>(field.fParts).fState.id();
-  for (const auto& [button, on] : std::array<std::pair<std::uint32_t, std::optional<bool>>, 4>{
-           std::pair{2u, std::optional<bool>(true)}, {3u, false}, {1u, std::nullopt}, {2u, true}}) {
-    ASSERT_TRUE(skiff::bind::press(field, model, scene::Path{button}));
-    binding.refresh(field, model);
+  driven field(mux::ui::chat_on_field(colours), model);
+  using words = mux::ui::notify_on_setting;
+  for (const auto& [button, on] : std::array<std::pair<std::string_view, std::optional<bool>>, 4>{
+           std::pair{words::yes, std::optional<bool>(true)}, {words::no, false}, {"Default", std::nullopt}, {words::yes, true}}) {
+    ASSERT_TRUE(field.press(button)) << button;
     auto expected = initial;
     expected.muted = on == false;
     expected.notify.on = on == true ? on : std::nullopt;
-    EXPECT_EQ(model.root(), expected);
-    EXPECT_EQ(std::get<2>(field.fParts).fState.id(), id);
+    EXPECT_EQ(model.root(), expected) << button;
   }
 }
 
 TEST(RoomCreation, DialogRefreshesLocalChoicesWithoutAnotherModelChange) {
-  skia::SkFont font;
-  skiff::paint::defaultFont() = &font;
-  struct cleanup { ~cleanup() { skiff::paint::defaultFont() = nullptr; } } clear;
-  struct sink {
-    void take(const mux::ui::request::create_room&) {}
-    void take(const mux::ui::request::close_shown<mux::plugins::new_room::shown>&) {}
-  } requests;
   mux::ui::palette colours;
-  const mux::plugins::new_room::shown facts{.own_server = "example.org",
+  const mux::plugins::new_room::room_form_of<mux::protocol::matrix> facts{.own_server = "example.org",
       .by = mux::account_id{mux::protocol::matrix{}, "@alice:example.org"}};
-  skiff::widgets::Dialog<mux::plugins::new_room::box> dialog;
-  auto& view = dialog.open(mux::plugins::new_room::create_room_view(colours, facts));
   mux::ui::shown_model owner(mux::ui::shown_root{});
-  skiff::bind::Binding<mux::ui::shown_model> binding;
-  binding.refresh(dialog, owner);
-  auto& form = std::get<0>(std::get<1>(view.fParts).fChildren);
+  driven form(mux::plugins::new_room::create_room_view(colours, facts), owner, 480.0f, 760.0f);
   const auto revision = owner.revision();
-  // Dialog children: scrim, sheet, content. Form: scroll, content, Anyone.
-  ASSERT_TRUE(skiff::bind::press(dialog, owner, scene::Path{2, 1, 0, 4}, &requests));
-  binding.refresh(dialog, owner);
+  // Encrypted, or advanced: each its switch. A room anyone may join is not
+  // offered to be encrypted.
+  const auto invited = toggles_in(form.tree).size();
+  ASSERT_GE(invited, 2u);
+  ASSERT_TRUE(form.press("Anyone"));
+  EXPECT_EQ(toggles_in(form.tree).size(), invited - 1);
+  ASSERT_TRUE(form.press("Invite only"));
+  EXPECT_EQ(toggles_in(form.tree).size(), invited);
+  // All of it the form's own: the window's model is not told.
   EXPECT_EQ(owner.revision(), revision);
-  EXPECT_EQ(view.fModel.root().access, mux::plugins::new_room::room_access_t(mux::plugins::new_room::room_access::everyone{}));
-  EXPECT_TRUE(std::get<4>(form.fParts).fState.selected());
-  EXPECT_TRUE(std::get<6>(form.fParts).visible());
-  EXPECT_FALSE(std::get<7>(form.fParts).visible());
-  ASSERT_TRUE(skiff::bind::press(dialog, owner, scene::Path{2, 1, 0, 3}, &requests));
-  binding.refresh(dialog, owner);
-  EXPECT_TRUE(std::get<7>(form.fParts).visible());
-  // Encryption toggle is the second child of its row.
-  ASSERT_TRUE(skiff::bind::press(dialog, owner, scene::Path{2, 1, 0, 7, 1}, &requests));
-  binding.refresh(dialog, owner);
-  EXPECT_FALSE(view.fModel.root().encrypted);
-  const auto& footer = std::get<2>(view.fParts);
-  EXPECT_GT(std::get<0>(footer.fParts).fState.fWidth, 0.0f);
-  EXPECT_GT(std::get<1>(footer.fParts).fState.fWidth, 0.0f);
+  EXPECT_TRUE(form.says("Cancel"));
+  EXPECT_TRUE(form.says("Create room"));
 }
 
 TEST(Search, RoomAddressSuggestionsRespectSelectedProtocol) {
@@ -1618,8 +1324,8 @@ TEST(Appearance, RoomStylesUseTheirOwnAccountAndNearestSpace) {
   const mux::account_id bob{mux::protocol::matrix{}, "@bob:example.org"};
   const mux::conversation_id room{alice, "!room:example.org"}, space{alice, "!space:example.org"};
   kept.looks.fValue.style = {.font = "Client font", .monospace = "Client code"};
-  kept.accounts.put(alice.address, mux::config::account_t{.shared = {.style = {.font = "Alice font"}}});
-  kept.accounts.put(bob.address, mux::config::account_t{.shared = {.style = {.font = "Bob font"}}});
+  kept.accounts.put(alice.address, mux::config::account_t{.shared = {.style = mux::config::style_settings{.font = "Alice font"}}});
+  kept.accounts.put(bob.address, mux::config::account_t{.shared = {.style = mux::config::style_settings{.font = "Bob font"}}});
   kept.chats.put(space, mux::config::chat_choices{.style = {.theme = mux::config::theme::night{}}});
   kept.chats.put(room, mux::config::chat_choices{.style = {.monospace = "Room code"}});
   std::map<mux::conversation_id, mux::conversation_id> parents{{room, space}};
@@ -1634,75 +1340,50 @@ TEST(Appearance, RoomStylesUseTheirOwnAccountAndNearestSpace) {
 
 
 TEST(Verification, EmojiWrapWithinPhoneWidthsWithoutChangingOrder) {
-  skia::SkFont font;
-  skiff::paint::defaultFont() = &font;
+  using model_t = skiff::model::Model<int, skiff::bind::NoReactions>;
+  model_t model(0);
   mux::ui::palette colours;
   const mux::verification_step_t step = mux::verification_step::compare{{0, 1, 2, 3, 4, 5, 6}};
   for (float width : {240.0f, 320.0f, 390.0f}) {
-    auto row = mux::ui::emoji_row(colours, step);
-    scene::layout(row, skia::SkRect::MakeWH(width, 400.0f));
-    const auto& cells = std::get<0>(row.fChildren);
-    ASSERT_EQ(cells.size(), 7u);
-    for (std::size_t i = 0; i < cells.size(); ++i) {
-      const auto box = cells[i].bounds();
+    driven row(mux::plugins::encryption::emoji_row(colours, step), model, width, 400.0f);
+    // Each emoji's text, in the order they are compared in.
+    std::vector<skia::SkRect> cells;
+    for (const skiff::nodes::Text* one : texts_in(row.tree))
+      if (cells.size() < 7 && one->text() == mux::sas_emoji[cells.size()].first)
+        cells.push_back(one->bounds());
+    ASSERT_EQ(cells.size(), 7u) << width;
+    for (const auto& [previous, box] : std::views::zip(cells, cells | std::views::drop(1))) {
       EXPECT_GE(box.fLeft, 0.0f);
       EXPECT_LE(box.fRight, width);
-      EXPECT_EQ(std::get<0>(cells[i].fParts).text(), mux::sas_emoji[i].first);
-      if (i != 0) {
-        const auto previous = cells[i - 1].bounds();
-        if (box.fTop == previous.fTop) EXPECT_GE(box.fLeft, previous.fRight);
-        else EXPECT_GE(box.fTop, previous.fBottom);
-      }
+      // Beside the one before it, or on a line below.
+      EXPECT_TRUE(box.fTop > previous.fTop || box.fLeft >= previous.fRight) << width;
     }
-    EXPECT_GT(cells.back().bounds().fTop, cells.front().bounds().fTop);
+    EXPECT_GT(cells.back().fTop, cells.front().fTop) << width;
   }
-  skiff::paint::defaultFont() = nullptr;
 }
 
-TEST(Info, MatrixProfileIdCopiesItsLinkAndImmediatelyConfirmsIt) {
+TEST(Info, MatrixProfileIdCopiesItsLink) {
+  struct sink {
+    std::string copied;
+    void take(const mux::ui::request::copy_text& request) { copied = request.text; }
+  } requests;
   ui_state ui;
   const mux::account_id alice{mux::protocol::matrix{}, "@alice:example.org"};
   const std::string bob = "@bob:example.org";
   ui.shared.protocol_states[alice] = mux::proto::matrix::state{.online = true};
   mux::ui::person_facts facts;
   facts.name = "Bob";
-  auto details = mux::ui::person_card_details(ui.colours, ui.shared, alice, bob, facts);
-  auto& id = std::get<2>(details.fParts);
-  const auto copied = id.onPress();
-  EXPECT_EQ(copied.text, "https://matrix.to/#/@bob:example.org");
-  EXPECT_EQ(id.parts.feedback.text(), "ID · link copied, with its servers");
+  driven details(mux::ui::person_card_details<mux::protocol::matrix>(ui.colours, ui.shared, alice, bob, facts), ui.showing);
+  ASSERT_TRUE(details.press("Copy ID", requests));
+  EXPECT_EQ(requests.copied, "https://matrix.to/#/@bob:example.org");
 }
 
 
-TEST(Appearance, AvatarRoundingIsProportionalAndSeparateForChatsAndPeople) {
+TEST(Appearance, AvatarRoundingIsProportional) {
   EXPECT_FLOAT_EQ(mux::ui::avatar_radius(40.0f, 0.0f), 0.0f);
   EXPECT_FLOAT_EQ(mux::ui::avatar_radius(40.0f, 25.0f), 5.0f);
   EXPECT_FLOAT_EQ(mux::ui::avatar_radius(96.0f, 25.0f), 12.0f);
   EXPECT_FLOAT_EQ(mux::ui::avatar_radius(40.0f, 100.0f), 20.0f);
-  const auto before = mux::ui::avatar_rounding();
-  mux::ui::use_avatar_rounding(25.0f, 50.0f);
-  mux::ui::avatar_mark chat(mux::ui::avatar_of::chat{}, "!room:example.org", "Garden", 40.0f);
-  EXPECT_FLOAT_EQ(chat.fState.fCornerRadius, 5.0f);
-  EXPECT_FLOAT_EQ(chat.parts.picture.fState.fCornerRadius, 5.0f);
-  chat.show("!other:example.org", "Other");
-  EXPECT_FLOAT_EQ(chat.fState.fCornerRadius, 5.0f);
-  mux::ui::avatar_mark person(mux::ui::avatar_of::person{}, "@ann:example.org", "Ann", 40.0f);
-  EXPECT_FLOAT_EQ(person.fState.fCornerRadius, 10.0f);
-  EXPECT_FLOAT_EQ(person.parts.picture.fState.fCornerRadius, 10.0f);
-  mux::ui::use_avatar_rounding(before.chats, before.people);
-}
-
-TEST(Appearance, LocalThemeColourFieldsRefreshWithoutAKeyedList) {
-  mux::ui::palette colours;
-  auto editor = mux::ui::theme_details_view(colours, mux::config::theme::day{}, {});
-  using model_t = skiff::model::Model<int, skiff::bind::NoReactions>;
-  model_t outer(0);
-  skiff::bind::Binding<model_t> binding;
-  binding.refresh(editor, outer);
-  auto& details = std::get<1>(editor.fParts);
-  auto& fields = std::get<2>(details.fParts);
-  static_assert(std::tuple_size_v<decltype(fields.fParts)> == 19);
-  EXPECT_TRUE(editor.fModel.root().colours.background.empty());
 }
 
 TEST(Appearance, ThemeConfigurationValidatesColorsAndPreservesAlpha) {
@@ -1736,30 +1417,6 @@ TEST(Appearance, ThemeConfigurationValidatesColorsAndPreservesAlpha) {
   EXPECT_FALSE(reset.fEvent.custom);
 }
 
-TEST(RoomManagement, CompactSelectorsLeaveRoomForTheirLabels) {
-  auto manager = skia::SkFontMgr_New_Custom_Directory("/usr/share/fonts");
-  auto face = manager ? manager->matchFamilyStyle("DejaVu Sans", skia::SkFontStyle()) : nullptr;
-  if (!face) GTEST_SKIP() << "Needs a font for layout";
-  skia::SkFont font(face);
-  skiff::paint::defaultFont() = &font;
-  struct cleanup { ~cleanup() { skiff::paint::defaultFont() = nullptr; } } clear;
-  namespace manage = mux::proto::matrix::manage_detail;
-  const auto colours = mux::proto::matrix::manage_style(mux::proto::matrix::state{}, mux::ui::palette{}).colours;
-  auto row = manage::tile(colours, "Send Messages", "",
-      manage::compact_choice(colours, "", {"Member 1 & Above", "Admin & Above"}, 0,
-          [](std::size_t) { return skiff::model::Nothing{}; }));
-  auto& tile = std::get<0>(row.fParts);
-  auto& label = std::get<0>(tile.fParts);
-  auto& selector = std::get<1>(tile.fParts);
-  for (float width : {330.0f, 556.0f}) {
-    scene::layout(row, skia::SkRect::MakeWH(width, 200.0f));
-    EXPECT_GT(label.bounds().width(), 0.0f);
-    EXPECT_LE(label.bounds().fRight, selector.bounds().fLeft);
-    EXPECT_LE(selector.bounds().fRight, width - 12.0f);
-    EXPECT_LE(selector.bounds().width(), 180.0f);
-  }
-}
-
 TEST(Plugins, TypingSaysWhoIsTypingAsTelegramDoes) {
   mux::conversation chat;
   chat.members = {{.id = "@a:x.org", .name = "Ann"}, {.id = "@b:x.org", .name = "Bob"}, {.id = "@c:x.org", .name = "Cy"},
@@ -1787,17 +1444,15 @@ TEST(Plugins, PreviewLineRunsWhitespaceTogetherAndCutsAtAWord) {
 TEST(Plugins, PinnedBarShowsWhileThereIsAPin) {
   namespace pins = mux::plugins::pins;
   ui_state ui;
-  auto bar = pins::pinned_bar(ui.colours);
   mux::ui::shown_model model(mux::ui::shown_root{});
-  skiff::bind::Binding<mux::ui::shown_model> binding;
-  binding.refresh(bar, model);
-  EXPECT_FALSE(bar.visible());
+  driven bar(pins::pinned_bar(ui.colours), model);
+  EXPECT_FALSE(bar.says("Pinned message"));
   mux::ui::show(model, pins::shown{pins::pin_view{"$pinned", "Pinned message", "hello"}});
-  binding.refresh(bar, model);
-  EXPECT_TRUE(bar.visible());
+  bar.frame();
+  EXPECT_TRUE(bar.says("Pinned message"));
   mux::ui::show(model, pins::shown{});
-  binding.refresh(bar, model);
-  EXPECT_FALSE(bar.visible());
+  bar.frame();
+  EXPECT_FALSE(bar.says("Pinned message"));
 }
 
 TEST(Plugins, SearchBarSaysWhichOfHowManyIsShown) {

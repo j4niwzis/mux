@@ -130,10 +130,12 @@ TEST(Interactions, TheMenuArrowOpensEmojiAndAnEmojiRequestsAReaction) {
   for (int i = 4; i < 8; ++i) frame(i * 16.0);
   EXPECT_EQ(heard.closed, 0);
   EXPECT_FALSE(button(tree, "All emoji").has_value());
-  const auto face = button(tree, "😀");
+  // The first of the list, in view. One further down is laid out below the
+  // menu, and a press where it is falls on the window behind, which closes it.
+  const auto face = button(tree, "😂");
   ASSERT_TRUE(face.has_value()) << labels_of(tree);
   const auto made = click(tree, *face, state, heard);
-  EXPECT_EQ(heard.reactions, (std::vector<std::string>{"😀"}))
+  EXPECT_EQ(heard.reactions, (std::vector<std::string>{"😂"}))
       << "pressed " << made.pressed << ", answered " << made.answered << " at " << face->centerX() << ","
       << face->centerY() << "; " << labels_of(tree);
 }

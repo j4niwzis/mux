@@ -13,7 +13,10 @@ import mux.core;
 import mux.net;
 import mux.http;
 import mux.proto.matrix.client;
+import mux.composition;
+import mux.plugin.threads.types;
 import mux.plugin.threads.model;
+import mux.plugin.threads.matrix;
 import mux.test.certificate;
 import gtest;
 
@@ -79,6 +82,8 @@ std::optional<request> take(std::string& pending) {
 // that knows the account it belongs to, without anything type-erased.
 struct recorder;
 struct sink {
+  // The plugins it serves: threads, one of which it answers in.
+  using plugins = mux::plugin_list<mux::plugins::threads::feature>;
   recorder* to = nullptr;
   void operator()(mux::change_t one) const;
 };

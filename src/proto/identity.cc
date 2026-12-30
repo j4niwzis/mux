@@ -34,7 +34,9 @@ struct id {
 // conversation holds one of them all (room_part_t), or none.
 template <class... Parts>
 struct room_part_list {};
-struct no_room_part {};
+struct no_room_part {
+  friend bool operator==(const no_room_part&, const no_room_part&) = default;
+};
 // And of a message, beyond what every message has (Telegram's inline
 // buttons, a poll), as message_parts(state) lists them.
 template <class... Parts>

@@ -23,9 +23,15 @@ struct state {
 
 // Who may join a room, as its join rule says.
 namespace join_rule {
-struct open {};      // anyone: "public"
-struct invite {};    // those invited
-struct knock {};     // those who ask, once let in
+struct open {  // anyone: "public"
+  friend bool operator==(const open&, const open&) = default;
+};
+struct invite {  // those invited
+  friend bool operator==(const invite&, const invite&) = default;
+};
+struct knock {  // those who ask, once let in
+  friend bool operator==(const knock&, const knock&) = default;
+};
 // Members of the spaces it names (Element's "Space members"): they join as
 // they would a public room; anyone else, as one invited.
 struct restricted {
@@ -37,16 +43,26 @@ struct knock_restricted {
   std::vector<std::string> spaces;
   friend bool operator==(const knock_restricted&, const knock_restricted&) = default;
 };
-struct other {};     // private, or a rule unknown -- not offered here
+struct other {  // private, or a rule unknown -- not offered here
+  friend bool operator==(const other&, const other&) = default;
+};
 }  // namespace join_rule
 using join_rule_t = spl::variant<join_rule::open, join_rule::invite, join_rule::knock, join_rule::restricted,
                                  join_rule::knock_restricted, join_rule::other>;
 // Who may read a room's history.
 namespace history_rule {
-struct shared {};          // members, all of it
-struct invited {};         // members, from when they were invited
-struct joined {};          // members, from when they joined
-struct world_readable {};  // anyone
+struct shared {  // members, all of it
+  friend bool operator==(const shared&, const shared&) = default;
+};
+struct invited {  // members, from when they were invited
+  friend bool operator==(const invited&, const invited&) = default;
+};
+struct joined {  // members, from when they joined
+  friend bool operator==(const joined&, const joined&) = default;
+};
+struct world_readable {  // anyone
+  friend bool operator==(const world_readable&, const world_readable&) = default;
+};
 }  // namespace history_rule
 using history_rule_t =
     spl::variant<history_rule::shared, history_rule::invited, history_rule::joined, history_rule::world_readable>;
@@ -158,7 +174,12 @@ struct room_rules {
   std::optional<std::string> replaced_by;
   std::string replaced_why;
   std::optional<std::string> predecessor;
+  // Compared, so that a sync that says of a room what is known of it already
+  // leaves the chat alone (mux.core's same_as_held): with none, every chat a
+  // sync named was made again, its row and its messages with it.
+  friend bool operator==(const room_rules&, const room_rules&) = default;
 };
+static_assert(std::equality_comparable<room_rules>);
 // Cinny's named power levels are separate from the room's permissions.
 struct power_tag {
   struct icon_t {

@@ -1137,9 +1137,16 @@ class model {
     place_local(one.message, where.timeline, live);
     // Both history and live events use the same chronological insertion.
     // A linear search also tolerates clock-skewed entries from an older client;
-    // upper_bound requires a sorted range.
-    const auto in_time = [&] {
+    // upper_bound requires a sorted range. One paged back to goes before those
+    // of its own time, as it was said before them -- after them, a page of an
+    // archive that stamps whole seconds was put in back to front.
+    const auto in_time = [&](bool paged_back = false) {
       auto& timeline = where.timeline;
+      if (paged_back) {
+        const auto at = std::ranges::find_if(timeline, [&](const message& said) { return !message_before(said, one.message); });
+        timeline.insert(at, one.message);
+        return;
+      }
       if (timeline.empty() || !message_before(one.message, timeline.back())) {
         timeline.push_back(one.message);
         return;
@@ -1165,7 +1172,7 @@ class model {
                             }
                             in_time();
                           },
-                          [&](placement::at_start) { in_time(); },
+                          [&](placement::at_start) { in_time(true); },
                           [&](placement::in_window) { in_time(); },
                           [&](placement::aside) {
                             // Held to a number: what nothing here quotes, and

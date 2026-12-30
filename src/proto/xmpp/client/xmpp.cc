@@ -1146,7 +1146,10 @@ class account {
         if (const auto at = stamp_of(one.forwarded.delay->stamp))
           made.at = *at;
       read_file(*got, made);
-      sink_(change::message_added{std::move(made), placement::at_start{}});
+      // An archive's page comes oldest first: each by its time, after those of
+      // the same second before it -- not before the rest, as a page told
+      // newest first is.
+      sink_(change::message_added{std::move(made), placement::in_window{}});
     };
     const auto& got = *one.forwarded.message;
     take(got.template get_if<tern::basic::message_chat<tern::forward::plain>>());

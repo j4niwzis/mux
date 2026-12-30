@@ -112,10 +112,21 @@ TEST(Xmpp, AScriptedSession) {
   EXPECT_EQ(romeo->timeline[0].body.plain, "Shall I hear more?");
   EXPECT_EQ(romeo->timeline[0].id, "m1");
   EXPECT_EQ(std::format("{:%FT%T}", romeo->timeline[0].at), "2026-09-26T17:00:00.000");
-  // His presence.
+  // His presence, while the stream was up; the stream ended, it is not known
+  // any more.
+  std::vector<mux::presence> his;
+  for (const auto& one : said)
+    spl::visit(spl::overloaded{[&](const mux::change::presence_changed& changed) {
+                                 if (changed.contact == "romeo@example.net")
+                                   his.push_back(changed.now);
+                               },
+                               [](const auto&) {}},
+               one);
+  ASSERT_FALSE(his.empty());
+  EXPECT_EQ(his.front().state, mux::availability_t{mux::availability::away{}});
+  EXPECT_EQ(his.front().status, "below the balcony");
   ASSERT_TRUE(kept.presences.contains("romeo@example.net"));
-  EXPECT_EQ(kept.presences.at("romeo@example.net").state, mux::availability_t{mux::availability::away{}});
-  EXPECT_EQ(kept.presences.at("romeo@example.net").status, "below the balcony");
+  EXPECT_EQ(kept.presences.at("romeo@example.net").state, mux::availability_t{mux::availability::offline{}});
   // The room bookmarked: in the list, joined, its occupants its members,
   // and Juliet's message in it, from her.
   const mux::conversation* balcony = model.find({me, "balcony@rooms.example.com"});

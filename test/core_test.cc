@@ -142,17 +142,40 @@ TEST(Model, LateHistoryAndTimestampCorrectionsKeepChronologicalOrder) {
   EXPECT_EQ(timeline[0].id, "0008");
   EXPECT_EQ(timeline[1].id, "0037");
   EXPECT_EQ(timeline[2].id, "0038");
-  // A live event a minute behind must not break subsequent history insertion.
+  // A live event a minute behind stands where it came, at the end -- the
+  // server's order, not its sender's clock -- and does not break subsequent
+  // history insertion.
+  const auto placed = [](const message& one) { return one.local_order.value_or(one.at); };
   kept.apply(change::message_added{timed("0036", 36)});
+  EXPECT_EQ(kept.find(with_juliet)->timeline.back().id, "0036");
   kept.apply(change::message_added{timed("0035", 35), placement::at_start{}});
-  EXPECT_TRUE(std::ranges::is_sorted(kept.find(with_juliet)->timeline, {}, &message::at));
-  // The server corrects a timestamp on an event we already have.
+  EXPECT_TRUE(std::ranges::is_sorted(kept.find(with_juliet)->timeline, {}, placed));
+  // Come live again with another time, it stands where it was; read again
+  // from the history with it, it goes where that says.
   kept.apply(change::message_added{timed("0037", 7)});
+  EXPECT_EQ(kept.find(with_juliet)->timeline.front().id, "0008");
+  kept.apply(change::message_added{timed("0037", 7), placement::in_window{}});
   EXPECT_EQ(kept.find(with_juliet)->timeline.front().id, "0037");
-  EXPECT_TRUE(std::ranges::is_sorted(kept.find(with_juliet)->timeline, {}, &message::at));
+  EXPECT_TRUE(std::ranges::is_sorted(kept.find(with_juliet)->timeline, {}, placed));
 }
 
-TEST(Model, ConfirmedEchoMovesBeforePendingMessagesByServerTime) {
+// A page of history told newest first, two of its messages of one second:
+// in the order they were said, and before what is there of that second.
+TEST(Model, AHistoryPagesMessagesOfOneSecondKeepTheirOrder) {
+  model kept;
+  kept.apply(change::message_added{said("3", "three")});
+  kept.apply(change::message_added{said("2", "two"), placement::at_start{}});
+  kept.apply(change::message_added{said("1", "one"), placement::at_start{}});
+  const auto& timeline = kept.find(with_juliet)->timeline;
+  ASSERT_EQ(timeline.size(), 3u);
+  EXPECT_EQ(timeline[0].id, "1");
+  EXPECT_EQ(timeline[1].id, "2");
+  EXPECT_EQ(timeline[2].id, "3");
+}
+
+// One's own message, sent after what is shown, stays after it whatever the
+// server's clock says of it.
+TEST(Model, AConfirmedEchoStaysWhereItWasSent) {
   model kept;
   auto recent = said("recent", "received");
   recent.at = std::chrono::sys_time<std::chrono::milliseconds>(std::chrono::minutes(37));
@@ -164,8 +187,9 @@ TEST(Model, ConfirmedEchoMovesBeforePendingMessagesByServerTime) {
   echo.delivery = delivery::sent{};
   echo.at = std::chrono::sys_time<std::chrono::milliseconds>(std::chrono::minutes(8));
   kept.apply(change::message_added{echo});
-  EXPECT_EQ(kept.find(with_juliet)->timeline.front().id, "echo");
-  EXPECT_TRUE(std::ranges::is_sorted(kept.find(with_juliet)->timeline, {}, &message::at));
+  EXPECT_EQ(kept.find(with_juliet)->timeline.front().id, "recent");
+  EXPECT_EQ(kept.find(with_juliet)->timeline.back().id, "echo");
+  EXPECT_EQ(kept.find(with_juliet)->timeline.back().at, echo.at);
 }
 
 TEST(Model, AcknowledgementKeepsLocalPositionUntilServerEcho) {
@@ -193,7 +217,6 @@ TEST(Model, AcknowledgementKeepsLocalPositionUntilServerEcho) {
   local.at = received.at + std::chrono::seconds(1);
   kept.apply(change::message_added{local});
   EXPECT_EQ(kept.find(with_juliet)->timeline.back().id, "confirmed");
-  EXPECT_FALSE(kept.find(with_juliet)->timeline.back().local_order);
   EXPECT_TRUE(std::ranges::is_sorted(kept.find(with_juliet)->timeline, {}, &message::at));
 }
 

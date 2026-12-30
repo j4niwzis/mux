@@ -117,12 +117,15 @@ TEST(ChatList, RowKeepsListSemanticsArrowCursorAndChoiceRequest) {
   skiff::scene::Scene tree(mux::ui::conversation_row(needs, room, view, {}));
   tree.layoutIfNeeded(skia::SkRect::MakeWH(300.0f, 200.0f));
   const auto said = tree.semanticsTree();
+  // One node in a release build; else the list's item, and in it what is
+  // pressed, named.
+  const auto item = std::ranges::find_if(said, [](const skiff::scene::Semantics& one) {
+    return spl::visit(spl::overloaded{[](skiff::scene::semantic_role::list_item) { return true; }, [](const auto&) { return false; }}, one.fRole);
+  });
+  ASSERT_NE(item, said.end());
+  EXPECT_TRUE(item->fSelected);
   const auto row = std::ranges::find_if(said, [](const skiff::scene::Semantics& one) { return one.fLabel == "Room"; });
   ASSERT_NE(row, said.end());
-  EXPECT_TRUE(row->fSelected);
-  EXPECT_TRUE(spl::visit([](auto role) {
-    return std::same_as<decltype(role), skiff::scene::semantic_role::list_item>;
-  }, row->fRole));
   EXPECT_EQ(row->fActions.size(), 2u);
   // Over it, the arrow; pressed, one press for the program to deliver (the
   // chat chosen).

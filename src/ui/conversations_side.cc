@@ -307,12 +307,14 @@ MUX_INLINE_IN_RELEASE auto conversation_row(const ui_needs& needs, const convers
   const chat_preview preview = preview_of(one, view, events);
   return c::recorded(c::with_cursor(scene::cursor::arrow{},
       c::said(scene::SemanticRole{scene::semantic_role::list_item{}}, view.chosen,
+          // (The arrow said on the row too: outside a release build what is
+          // pressed is a node of its own inside, with a button's hand.)
           c::onClick(request::choose{one.id},
-              c::row(c::hbox(12.0f) | c::fill_x | c::with({.height = conversation_height(one), .padding = {0.0f, 12.0f, 0.0f, 10.0f}, .hoverBackground = colours.chosen, .selectedBackground = colours.selected, .focusBackground = colours.chosen, .selected = view.chosen}),
+              c::with_cursor(scene::cursor::arrow{}, c::row(c::hbox(12.0f) | c::fill_x | c::with({.height = conversation_height(one), .padding = {0.0f, 12.0f, 0.0f, 10.0f}, .hoverBackground = colours.chosen, .selectedBackground = colours.selected, .focusBackground = colours.chosen, .selected = view.chosen}),
                   chat_row_text(needs, one, view, preview),
                   c::visible(view.strip.has_value(), c::styled(
                       {.place = scene::anchor::kCentreLeft, .x = -8.0f, .width = 4.0f, .height = 38.0f, .cornerRadius = 2.0f},
-                      nodes::Box<>(view.strip.value_or(0u))))), view.name))));
+                      nodes::Box<>(view.strip.value_or(0u)))))), view.name))));
 }
 
 struct side_chat_view {

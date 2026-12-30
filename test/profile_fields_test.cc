@@ -40,7 +40,8 @@ TEST(ProfileFields, TextInputEditsTheNestedDraftWithoutChangingTheReceivedProfil
   tree.layoutIfNeeded(skia::SkRect::MakeWH(400.0f, 800.0f));
   const auto name = text_box_valued(tree, "Alice");
   ASSERT_TRUE(name.has_value());
-  // Pressed, it takes the keys; what is typed goes into the draft.
+  // Pressed, it takes the keys; what is typed goes into the draft -- where
+  // the caret was put, which the font here, of no width, does not say.
   tree.dispatchPointer(scene::pointer::down{name->fBounds.centerX(), name->fBounds.centerY(), 1});
   tree.dispatchPointer(scene::pointer::up{name->fBounds.centerX(), name->fBounds.centerY(), 1});
   EXPECT_TRUE(tree.dispatchText(scene::text::commit{"!"}));
@@ -58,7 +59,7 @@ TEST(ProfileFields, TextInputEditsTheNestedDraftWithoutChangingTheReceivedProfil
     if (scene::isTextBox(one.fRole))
       boxes += std::format("[{}{}] ", one.fValue, one.fFocused ? " (focused)" : "");
   EXPECT_TRUE(std::ranges::any_of(tree.semanticsTree(), [](const scene::Semantics& one) {
-    return scene::isTextBox(one.fRole) && one.fValue.starts_with("Alice") && one.fValue.contains('!');
+    return scene::isTextBox(one.fRole) && one.fValue.contains("Alice") && one.fValue.contains('!');
   })) << "the text boxes: " << boxes;
   EXPECT_EQ(shown.revision(), revision);
   skiff::paint::defaultFont() = nullptr;

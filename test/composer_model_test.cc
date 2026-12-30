@@ -12,6 +12,7 @@ import mux.core;
 import mux.ui.base;
 import mux.ui.messages;
 import mux.plugin.threads.ui_top;
+import mux.proto.xmpp.state;
 import skiff.model;
 import gtest;
 
@@ -49,7 +50,9 @@ struct composer_state {
     tree.layoutIfNeeded(skia::SkRect::MakeWH(600.0f, 400.0f));
   }
 };
-// Whether the field says this, in view.
+// Whether the field says this, in view: a button's name -- a line of text is
+// not among what the scene says. The bar over the field with what is answered
+// is known by its ✕, "Cancel".
 bool says(auto& tree, std::string_view label) {
   return std::ranges::any_of(tree.semanticsTree(), [&](const scene::Semantics& one) {
     return one.fLabel == label && !one.fBounds.isEmpty();
@@ -93,20 +96,22 @@ TEST(ComposerModel, ReplyContextReadsTheShownModelAndKeepsTheDraft) {
   const mux::account_id account{mux::protocol::xmpp{}, "alice@example.org"};
   const mux::conversation_id chat{account, "bob@example.org"};
   state.chats.apply(mux::change::conversation_updated{.id = chat});
+  // Connected: one may write, and the field is there.
+  state.shared.protocol_states.insert_or_assign(account, mux::proto::xmpp::state{.online = true});
   state.choose(chat);
   state.show(mux::ui::chat_draft{.now = {.text = "draft"}});
   scene::Scene tree(mux::ui::composer_bar<>(state.needs));
   state.frame(tree);
-  EXPECT_FALSE(says(tree, "Reply to Bob"));
+  EXPECT_FALSE(says(tree, "Cancel"));
   EXPECT_TRUE(writes(tree, "draft"));
   state.show(mux::ui::chat_compose{mux::ui::compose::reply{"event"},
       mux::ui::compose_context{mux::ui::icon::reply{}, "Reply to Bob", "Earlier message"}});
   state.frame(tree);
-  EXPECT_TRUE(says(tree, "Reply to Bob"));
+  EXPECT_TRUE(says(tree, "Cancel"));
   EXPECT_TRUE(writes(tree, "draft"));
   state.show(mux::ui::chat_compose{});
   state.frame(tree);
-  EXPECT_FALSE(says(tree, "Reply to Bob"));
+  EXPECT_FALSE(says(tree, "Cancel"));
   EXPECT_TRUE(writes(tree, "draft"));
 }
 
@@ -120,13 +125,13 @@ TEST(ComposerModel, AThreadsFieldReadsItsOwnPartsOfWhatIsShown) {
   state.show(mux::ui::aside_compose{mux::ui::compose_context{mux::ui::icon::reply{}, "Thread reply", "Message"}});
   state.frame(thread_field);
   state.frame(chat_field);
-  EXPECT_TRUE(says(thread_field, "Thread reply"));
+  EXPECT_TRUE(says(thread_field, "Cancel"));
   EXPECT_TRUE(writes(thread_field, "thread draft"));
-  EXPECT_FALSE(says(chat_field, "Thread reply"));
+  EXPECT_FALSE(says(chat_field, "Cancel"));
   EXPECT_FALSE(writes(chat_field, "thread draft"));
   state.show(mux::ui::aside_compose{});
   state.frame(thread_field);
-  EXPECT_FALSE(says(thread_field, "Thread reply"));
+  EXPECT_FALSE(says(thread_field, "Cancel"));
   EXPECT_TRUE(writes(thread_field, "thread draft"));
 }
 }  // namespace

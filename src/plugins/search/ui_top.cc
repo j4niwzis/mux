@@ -25,10 +25,10 @@ using namespace ::mux::ui;
 
 MUX_INLINE_IN_RELEASE auto found_row(const palette& colours, const found_line& one) {
   namespace c = skiff::compose;
-  return c::with_cursor(scene::cursor::arrow{}, c::onClick(pick{one.index},
-      c::row(c::hbox(10.0f) | c::fill_x | c::with({.height = 56.0f, .padding = {0.0f, 12.0f, 0.0f, 10.0f}, .hoverBackground = colours.chosen}),
-             message_line_text(colours, message_line{one.index, one.sender, one.name, one.at, one.snippet})),
-      std::format("{}: {}", one.name, one.snippet)));
+  return c::onClick(pick{one.index},
+      c::with_cursor(scene::cursor::arrow{}, c::row(c::hbox(10.0f) | c::fill_x | c::with({.height = 56.0f, .padding = {0.0f, 12.0f, 0.0f, 10.0f}, .hoverBackground = colours.chosen}),
+             message_line_text(colours, message_line{one.index, one.sender, one.name, one.at, one.snippet}))),
+      std::format("{}: {}", one.name, one.snippet));
 }
 struct found_row_make {
   const palette* colours;

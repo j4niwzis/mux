@@ -148,14 +148,14 @@ auto side_folder_tab(const auto& colours, std::string name, folder_t which,
   namespace c = skiff::compose;
   auto label = elided(nodes::Text(name, 13.0f, chosen ? colours.accent : colours.dim, true));
   label.setMaxWidth(160.0f);
-  return c::with_cursor(scene::cursor::arrow{}, c::said(scene::SemanticRole{scene::semantic_role::tab{}}, chosen,
+  return c::said(scene::SemanticRole{scene::semantic_role::tab{}}, chosen,
       c::onPress(pick_side_folder<Pick>{std::move(pick), std::move(which)},
-          c::column(c::vbox(0.0f) | c::content_x | c::with({.height = 32.0f, .padding = {0.0f, 10.0f, 0.0f, 10.0f}, .cornerRadius = 6.0f, .hoverBackground = colours.chosen, .focusBackground = colours.chosen}),
+          c::with_cursor(scene::cursor::arrow{}, c::column(c::vbox(0.0f) | c::content_x | c::with({.height = 32.0f, .padding = {0.0f, 10.0f, 0.0f, 10.0f}, .cornerRadius = 6.0f, .hoverBackground = colours.chosen, .focusBackground = colours.chosen}),
               c::styled({.anchor = scene::anchor::kCentreLeft, .origin = scene::anchor::kCentreLeft}, std::move(label)),
               c::visible(chosen, c::styled(
                   {.place = scene::anchor::kBottomLeft, .fillX = true, .height = 3.0f, .cornerRadius = 1.5f},
-                  nodes::Box<>(colours.accent)))),
-          std::move(name))));
+                  nodes::Box<>(colours.accent))))),
+          std::move(name)));
 }
 
 // The chat open as a list of chats (a forum), over the list: back out of it,
@@ -305,16 +305,15 @@ MUX_INLINE_IN_RELEASE auto conversation_row(const ui_needs& needs, const convers
   namespace c = skiff::compose;
   const palette& colours = *needs.colours;
   const chat_preview preview = preview_of(one, view, events);
-  return c::recorded(c::with_cursor(scene::cursor::arrow{},
+  return c::recorded(
       c::said(scene::SemanticRole{scene::semantic_role::list_item{}}, view.chosen,
-          // (The arrow said on the row too: outside a release build what is
-          // pressed is a node of its own inside, with a button's hand.)
+          // (The arrow, not a button's hand: said by the row in the button.)
           c::onClick(request::choose{one.id},
               c::with_cursor(scene::cursor::arrow{}, c::row(c::hbox(12.0f) | c::fill_x | c::with({.height = conversation_height(one), .padding = {0.0f, 12.0f, 0.0f, 10.0f}, .hoverBackground = colours.chosen, .selectedBackground = colours.selected, .focusBackground = colours.chosen, .selected = view.chosen}),
                   chat_row_text(needs, one, view, preview),
                   c::visible(view.strip.has_value(), c::styled(
                       {.place = scene::anchor::kCentreLeft, .x = -8.0f, .width = 4.0f, .height = 38.0f, .cornerRadius = 2.0f},
-                      nodes::Box<>(view.strip.value_or(0u)))))), view.name))));
+                      nodes::Box<>(view.strip.value_or(0u)))))), view.name)));
 }
 
 struct side_chat_view {

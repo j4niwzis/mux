@@ -195,9 +195,9 @@ auto side_space_icon(const auto& colours, const config::space_item_t& item,
       [](config::space_item::home) { return std::tuple{true, false, false}; },
       [](config::space_item::direct) { return std::tuple{false, true, false}; },
       [](const config::space_item::space&) { return std::tuple{false, false, true}; }}, item);
-  return c::with_cursor(scene::cursor::arrow{}, c::said(scene::SemanticRole{scene::semantic_role::tab{}}, chosen,
+  return c::said(scene::SemanticRole{scene::semantic_role::tab{}}, chosen,
       c::onPress(pick_side_folder<Pick>{std::move(pick), std::move(which)},
-          c::column(c::justified(c::hbox(0.0f,
+          c::with_cursor(scene::cursor::arrow{}, c::column(c::justified(c::hbox(0.0f,
               {.width = size, .height = size, .cornerRadius = size * 0.5f,
                .background = colours.tile, .hoverBackground = colours.chosen,
                .border = scene::Border{chosen ? colours.accent : skia::SkColor{0}, chosen ? 2.0f : 0.0f}}),
@@ -207,8 +207,8 @@ auto side_space_icon(const auto& colours, const config::space_item_t& item,
               c::visible(direct, c::styled({.alignSelf = scene::align::kMiddle},
                   nodes::Text("@", size * 0.45f, colours.text, true))),
               c::visible(space, c::styled({.alignSelf = scene::align::kMiddle},
-                  face_spot(avatar_of::chat{}, std::move(key), name, size - 6.0f)))),
-          std::move(name))));
+                  face_spot(avatar_of::chat{}, std::move(key), name, size - 6.0f))))),
+          std::move(name)));
 }
 
 

@@ -126,7 +126,9 @@ class encrypted_account : public account<Sink> {
     if (!crypto_)
       return;
     using extension = loom::cs::sliding_sync::body_t::extension_t;
-    asked.to_device = extension{.enabled = true, .since = crypto_->to_device_since()};
+    // Not while the store cannot be written: what is asked from a place on,
+    // the server deletes before it, and the keys read are only held here.
+    asked.to_device = extension{.enabled = !crypto_->behind(), .since = crypto_->to_device_since()};
     asked.e2ee = extension{.enabled = true};
   }
   void crypto_answer(const loom::cs::sliding_sync::response_t& got);
@@ -135,12 +137,7 @@ class encrypted_account : public account<Sink> {
   void store_encrypted(std::string_view room) {
     if (!crypto_)
       return;
-    try {
-      crypto_->remember_encrypted(room);
-    } catch (const std::exception& failed) {
-      log(this->id_, "encryption stopped: {}", failed.what());
-      crypto_.reset();
-    }
+    crypto_->remember_encrypted(room);
   }
   [[nodiscard]] proto::matrix::security_state security_now() {
     return proto::matrix::security_state{this->id_, crypto_ && crypto_->cross_signing_keys().has_value(),
@@ -311,7 +308,34 @@ class encrypted_account : public account<Sink> {
 
   // End-to-end encryption: this device's machine, made once the device is
   // known; its keys uploaded, and what comes for it read.
+  // Never let go of once made, whatever fails: every key held is in it.
+  // Dropped at the first error, each message read after -- those shown
+  // already too, read again -- was one "waiting", until mux was restarted.
   std::optional<olm_machine> crypto_;
+  // The store behind what is held -- a full disk, say -- told to the user
+  // once, until it is written again.
+  bool store_behind_told_ = false;
+  void tell_store_behind() {
+    if (!crypto_->behind()) {
+      if (std::exchange(store_behind_told_, false))
+        log(id_, "the encryption store is written again");
+      return;
+    }
+    if (std::exchange(store_behind_told_, true))
+      return;
+    log(id_, "the encryption store cannot be written: {}", how_.crypto_store.string());
+    sink_(change::refused{id_, "Encryption keys cannot be saved to disk. Messages can still be read, but nothing can be sent to "
+                               "encrypted chats, and new keys are not fetched, until they can be. Is the disk full?"});
+  }
+  // Room keys whose sender's devices could not be asked for as they came:
+  // vetted again with the next syncs, a few times. The server has deleted
+  // them; let go of, their messages were never read.
+  struct unvetted_key {
+    crypto::room_key_offer offer;
+    int tries = 0;
+  };
+  std::vector<unvetted_key> unvetted_;
+  static constexpr int kMostVettings = 20;
   // What the server has of a user's keys: their devices, and their
   // cross-signing keys.
   [[nodiscard]] std::expected<loom::cs::query_keys::response, failure> keys_of(const std::string& user) {
@@ -389,8 +413,8 @@ class encrypted_account : public account<Sink> {
     } catch (const plaintext_refused&) {
       throw;
     } catch (const std::exception& failed) {
-      log(id_, "encryption stopped: {}", failed.what());
-      crypto_.reset();
+      log(id_, "{}: not encrypted: {}", ask.room_id, failed.what());
+      this->tell_store_behind();
       throw plaintext_refused(in, ask.txn_id, std::string(kNot) + failed.what());
     }
   }
@@ -447,7 +471,14 @@ class encrypted_account : public account<Sink> {
   // read with an imported session, whose sender is taken only where it
   // holds the key. Asked once per user and key.
   std::map<std::pair<std::string, std::string>, bool> owns_key_;
-  [[nodiscard]] bool owns_key(const std::string& user, const std::string& curve25519);
+  // None where it could not be asked now.
+  [[nodiscard]] std::optional<bool> owns_key(const std::string& user, const std::string& curve25519);
+  // The sessions of messages not shown for that, to be read again once it can
+  // be asked, and when that was last done: their keys are held, and no key
+  // that comes would have them read. A request that failed as a message shown
+  // was read again left it "waiting" until mux was restarted.
+  std::set<std::string, std::less<>> unowned_;
+  std::optional<std::chrono::steady_clock::time_point> unowned_read_at_;
   void verification_said(const crypto::sas_state& state, verification_step_t step);
   void cancel_verification(const std::string& txn, std::string code, std::string reason);
   void sas_start(crypto::sas_state& state);
@@ -470,7 +501,12 @@ class encrypted_account : public account<Sink> {
   void crypto_answer_now(const loom::cs::sliding_sync::response_t& got);
   // A room key offered: taken only from a device the sender's device list
   // has, signed by itself; marked unverified unless cross-signed.
-  void vet_room_key(const crypto::room_key_offer& offer);
+  void vet_room_key(const crypto::room_key_offer& offer, int tries = 0);
+  // The people a room's key goes to: who is in it, and -- but where its
+  // history is only for those who had joined -- who is invited, who will
+  // read what was said before they came in. None where they could not be
+  // asked for.
+  [[nodiscard]] std::optional<std::vector<std::string>> readers_of(const std::string& room);
   // The secrets (cross-signing keys, the backup's key) shared with this
   // user's own other devices: asked of one verified here by emoji, taken
   // from it, and given to one verified so that asks (m.secret.request/send).

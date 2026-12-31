@@ -101,19 +101,28 @@ void encrypted_account<Sink>::crypto_answer(const loom::cs::sliding_sync::respon
   try {
     this->crypto_answer_now(got);
   } catch (const std::exception& failed) {
-    log(id_, "encryption stopped: {}", failed.what());
-    crypto_.reset();
+    log(id_, "what came for this device was not all read: {}", failed.what());
   }
+  this->tell_store_behind();
 }
 
 template <class Sink>
 void encrypted_account<Sink>::crypto_answer_now(const loom::cs::sliding_sync::response_t& got) {
   // What the last answer's messages left unsaved, saved first.
   crypto_->flush();
+  for (const unvetted_key& one : std::exchange(unvetted_, {}))
+    this->vet_room_key(one.offer, one.tries);
+  // Messages not shown for want of knowing whose key they came with, read
+  // again: the server answers now.
+  if (const auto now = std::chrono::steady_clock::now(); !unowned_.empty() && (!unowned_read_at_ || now - *unowned_read_at_ > std::chrono::minutes(1))) {
+    unowned_read_at_ = now;
+    for (const std::string& session : std::exchange(unowned_, {}))
+      this->decrypt_waiting(session);
+  }
   const auto& extensions = *got.extensions;
   if (extensions.to_device) {
     if (extensions.to_device->events)
-      for (const auto& one : *extensions.to_device->events)
+      for (const auto& one : *extensions.to_device->events) try {
         spl::visit(spl::overloaded{[&](const loom::ev::m_room_encrypted_content_t& content) {
                                            if (auto said = crypto_->to_device(one.sender.value_or(""), content))
                                              spl::visit(spl::overloaded{[&](const crypto::room_key_offer& offer) { this->vet_room_key(offer); },
@@ -148,6 +157,10 @@ void encrypted_account<Sink>::crypto_answer_now(const loom::cs::sliding_sync::re
                                          },
                                          [](const auto&) {}},
                       one.content.data());
+      } catch (const std::exception& failed) {
+        // That one alone: the rest of what came with it is read.
+        log(id_, "a message for this device from {} not read: {}", one.sender.value_or("?"), failed.what());
+      }
     for (const auto& [user, curve] : crypto_->take_wedged())
       this->mend_session(user, curve);
     crypto_->went_on_to(extensions.to_device->next_batch);
@@ -216,23 +229,61 @@ void encrypted_account<Sink>::import_room_keys(std::string path, std::string pas
 }
 
 template <class Sink>
-bool encrypted_account<Sink>::owns_key(const std::string& user, const std::string& curve25519) {
+std::optional<bool> encrypted_account<Sink>::owns_key(const std::string& user, const std::string& curve25519) {
   const auto key = std::pair(user, curve25519);
   if (const auto known = owns_key_.find(key); known != owns_key_.end())
     return known->second;
   // Not connected (a kept sync read at the start): not known yet, so not
-  // shown -- asked once there is a server to ask.
+  // shown -- asked once there is a server to ask. Nor where the server has no
+  // word of theirs, its own away: not that no device has the key.
   if (!api_)
-    return false;
+    return std::nullopt;
   auto got = this->keys_of(user);
-  if (!got)
-    return false;  // not known now: asked again next time
+  if (!got || !got->device_keys || !got->device_keys->contains(user))
+    return std::nullopt;  // asked again later
   const bool owns = crypto::device_of(*got, user, curve25519, crypto_ ? crypto_->pinned_master(user) : std::nullopt).has_value();
   owns_key_.insert_or_assign(key, owns);
   return owns;
 }
 
-// The room's readers now -- its joined members' devices that pass the
+// The key went to the members joined alone: in a chat just made, the other
+// side invited and not in it yet, the first messages were ones they could
+// never read -- they came in later, and the key they got began after them.
+template <class Sink>
+std::optional<std::vector<std::string>> encrypted_account<Sink>::readers_of(const std::string& room) {
+  const auto members = perform(*api_, loom::cs::get_joined_members_by_room{.room_id = room});
+  if (!members || !members->joined)
+    return std::nullopt;
+  auto people = *members->joined | std::views::keys | std::ranges::to<std::vector<std::string>>();
+  using history = loom::ev::m_room_history_visibility_content_t;
+  if (const auto kept = state_.joined.find(room); kept != state_.joined.end())
+    if (const auto* rule = kept->second.state.template content<history>("m.room.history_visibility"))
+      if (spl::visit(spl::overloaded{[](history::history_visibility_values::joined) { return true; }, [](const auto&) { return false; }},
+                     rule->history_visibility))
+        return people;
+  using asked = loom::cs::get_members_by_room;
+  const auto invited = perform(*api_, asked{.room_id = room, .membership = asked::membership_t{asked::membership_values::invite{}}});
+  if (!invited)
+    return std::nullopt;
+  if (!invited->chunk)
+    return people;
+  using member = loom::ev::m_room_member_content_t;
+  const auto is_invited = [](const loom::ev::timeline_event& one) {
+    return one.state_key &&
+           spl::visit(spl::overloaded{[](const member& content) {
+                                        return spl::visit(spl::overloaded{[](member::membership_values::invite) { return true; },
+                                                                          [](const auto&) { return false; }},
+                                                          content.membership);
+                                      },
+                                      [](const auto&) { return false; }},
+                      one.content.data());
+  };
+  std::ranges::copy(*invited->chunk | std::views::filter(is_invited) | std::views::transform([](const auto& one) { return *one.state_key; }),
+                    std::back_inserter(people));
+  return people;
+}
+
+// The room's readers now -- its members' devices (readers_of) that pass the
 // checks (recipients_of) -- and its session given to those that have not
 // got it: over an Olm session where there is one, else one made from a
 // one-time key claimed for the device and signed by it.
@@ -257,14 +308,14 @@ std::optional<std::string> encrypted_account<Sink>::share_room_key(const std::st
     log(id_, "{}: key: {} after {} ms", room, what,
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count());
   };
-  auto members = perform(*api_, loom::cs::get_joined_members_by_room{.room_id = room});
-  step(members ? "members fetched" : "members not fetched");
-  if (!members || !members->joined) {
+  const auto people = this->readers_of(room);
+  step(people ? "members fetched" : "members not fetched");
+  if (!people) {
     log(id_, "{}: its members could not be fetched", room);
     return std::nullopt;
   }
   loom::cs::query_keys ask;
-  for (const auto& [user, profile] : *members->joined)
+  for (const std::string& user : *people)
     ask.body.device_keys.emplace(user, std::vector<std::string>{});
   auto got = perform(*api_, ask);
   step(got ? "devices fetched" : "devices not fetched");
@@ -273,7 +324,7 @@ std::optional<std::string> encrypted_account<Sink>::share_room_key(const std::st
     return std::nullopt;
   }
   std::vector<crypto::recipient> readers;
-  for (const auto& [user, profile] : *members->joined) {
+  for (const std::string& user : *people) {
     if (!crypto_->pinned_master(user))
       if (const auto master = crypto::master_of(*got, user))
         crypto_->pin_master(user, *master);
@@ -341,11 +392,13 @@ std::optional<std::string> encrypted_account<Sink>::share_room_key(const std::st
 // to-device sender is the server's word: a server (or a device it made up)
 // otherwise hands over a session of its own as anyone's (review 4, H1).
 template <class Sink>
-void encrypted_account<Sink>::vet_room_key(const crypto::room_key_offer& offer) {
+void encrypted_account<Sink>::vet_room_key(const crypto::room_key_offer& offer, int tries) {
   const std::string& user = offer.from.sender;
   auto got = perform(*api_, loom::cs::query_keys{.body = {.device_keys = {{user, {}}}}});
   if (!got) {
-    log(id_, "room key from {} not taken: their devices could not be fetched: {}", user, got.error().said());
+    log(id_, "room key from {} not taken yet: their devices could not be fetched: {}", user, got.error().said());
+    if (tries + 1 < kMostVettings)
+      unvetted_.push_back({offer, tries + 1});
     return;
   }
   const auto device = crypto::device_of(*got, user, offer.from.sender_key, crypto_->pinned_master(user));

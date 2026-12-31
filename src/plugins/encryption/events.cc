@@ -88,13 +88,22 @@ void encrypted_account<Sink>::encrypted(const conversation_id& in, const loom::e
                                        [](const auto&) {}},
                     one.content.data());
     } catch (const std::exception& failed) {
-      log(id_, "encryption stopped: {}", failed.what());
-      crypto_.reset();
+      log(id_, "{} not read: {}", one.event_id, failed.what());
     }
     // Read with an imported session: shown only where the sender has a
     // device with the key the session came from -- else anyone's name.
-    if (clear && clear->imported_sender_key && !this->owns_key(one.sender, *clear->imported_sender_key))
-      clear.reset();
+    if (clear && clear->imported_sender_key) {
+      const std::optional<bool> theirs = this->owns_key(one.sender, *clear->imported_sender_key);
+      if (!theirs.value_or(false))
+        clear.reset();
+      if (!theirs)
+        spl::visit(spl::overloaded{[&](const loom::ev::m_room_encrypted_content_t& content) {
+                                     if (content.session_id)
+                                       unowned_.insert(*content.session_id);
+                                   },
+                                   [](const auto&) {}},
+                   one.content.data());
+    }
     if (clear) {
       loom::ev::timeline_event made = one;
       made.type = std::move(clear->event.type);

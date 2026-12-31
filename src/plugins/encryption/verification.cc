@@ -122,13 +122,7 @@ void encrypted_account<Sink>::upload_keys(std::int64_t on_server) {
     log(id_, "keys not uploaded: {}", done.error().said());
     return;
   }
-  try {
-    crypto_->published(ask.body.device_keys.has_value());
-  } catch (const std::exception& failed) {
-    log(id_, "encryption stopped: {}", failed.what());
-    crypto_.reset();
-    return;
-  }
+  crypto_->published(ask.body.device_keys.has_value());
   log(id_, "keys uploaded{}", ask.body.device_keys ? ", the device's with them" : "");
 }
 

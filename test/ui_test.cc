@@ -54,6 +54,21 @@ std::vector<skiff::nodes::Text*> texts_in(auto& tree) {
   return found;
 }
 
+// The words drawn, in their order, shown or not: of every text, one that
+// reads its words from the model too -- a type of its own, which a search by
+// type outside a release build does not come to.
+std::vector<std::string> words_in(auto& tree) {
+  std::vector<std::string> found;
+  const auto walk = [&](this const auto& self, scene::AnyNodeRef& ref) -> void {
+    scene::ErasedNode node(ref);
+    spl::visit(spl::overloaded{[&](const scene::look::words& one) { found.emplace_back(one.text); }, [](const auto&) {}}, node.look());
+    node.forEachChild([&](scene::AnyNodeRef& child) { self(child); });
+  };
+  scene::AnyNodeRef root = scene::AnyNodeRef::of(tree.root());
+  walk(root);
+  return found;
+}
+
 // A view and the model it is bound to, frame after frame; a press goes where
 // the pointer would, and what it asks is delivered as the program does.
 template <class View, class Model>
@@ -544,7 +559,7 @@ TEST(Calls, TheCardSaysHowLongTheCallHasGoneOn) {
   mux::ui::show(model, started);
   driven window(calls::call_layer(ui.needs(program), calls::call_card_of{}, calls::call_ui::card{}, {.fill = true}), model);
   const auto says = [&](std::string_view time) {
-    return std::ranges::any_of(texts_in(window.tree), [&](const skiff::nodes::Text* one) { return one->text().contains(time); });
+    return std::ranges::any_of(words_in(window.tree), [&](const std::string& one) { return one.contains(time); });
   };
   EXPECT_TRUE(says("1:01"));
   auto next = *model.look<calls::call_shown>();
@@ -711,7 +726,9 @@ TEST(Controls, ActionTileComputesOptionalRequestAtPressTime) {
   mux::ui::palette colours;
   std::string current;
   driven tile(mux::ui::action_tile(colours, "Action", mux::ui::icon::info{}, action{&current}), model);
-  ASSERT_TRUE(tile.press("Action", requests));
+  // Nothing to ask yet: a press on it asks nothing.
+  ASSERT_TRUE(tile.says("Action"));
+  EXPECT_FALSE(tile.press("Action", requests));
   EXPECT_TRUE(requests.asked.empty());
   current = "Updated action";
   ASSERT_TRUE(tile.press("Action", requests));
@@ -1083,7 +1100,8 @@ TEST(Controls, RoomEventsDropdownAsksForTheWayPicked) {
   mux::ui::palette colours;
   driven field(mux::ui::event_kinds_field<mux::config::chat_choices>(colours, mux::choice_level::chat{}), model);
   // Closed, the way in effect alone; pressed, every one.
-  ASSERT_TRUE(field.press_words("As above", requests));
+  // Opening it asks nothing: said by what is pressed next.
+  EXPECT_FALSE(field.press_words("As above", requests));
   EXPECT_TRUE(requests.asked.empty());
   ASSERT_TRUE(field.press_words("Custom", requests));
   EXPECT_EQ(requests.asked, (std::vector<std::size_t>{mux::ui::kEventsCustom}));
@@ -1417,6 +1435,9 @@ TEST(Appearance, ThemeConfigurationValidatesColorsAndPreservesAlpha) {
 
 TEST(Plugins, TypingSaysWhoIsTypingAsTelegramDoes) {
   mux::conversation chat;
+  // A chat of its own: names are kept by the chat, and another test's with
+  // no id either had them kept as nobody's.
+  chat.id = {mux::account_id{mux::protocol::matrix{}, "@me:x.org"}, "!typing:x.org"};
   chat.members = {{.id = "@a:x.org", .name = "Ann"}, {.id = "@b:x.org", .name = "Bob"}, {.id = "@c:x.org", .name = "Cy"},
                   {.id = "@d:x.org", .name = "Dee"}};
   const auto said = [&] {

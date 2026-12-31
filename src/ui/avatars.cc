@@ -45,6 +45,15 @@ inline void round_avatar(auto& avatar, float size, auto kind) {
   avatar.parts.picture.apply({.cornerRadius = radius});
 }
 
+// A number of an ID, the same in every build and on every machine (FNV-1a):
+// std::hash's is the library's own, and the same person was one colour on the
+// desktop and another on a page.
+[[nodiscard]] constexpr std::uint64_t number_of(std::string_view id) {
+  return std::ranges::fold_left(id, std::uint64_t{14695981039346656037u}, [](std::uint64_t so_far, char one) {
+    return (so_far ^ static_cast<unsigned char>(one)) * std::uint64_t{1099511628211u};
+  });
+}
+
 // An avatar's colour, the same every time for the same id.
 [[nodiscard]] inline skia::SkColor avatar_colour(std::string_view id) {
   static constexpr std::array<skia::SkColor, 7> palette{
@@ -52,7 +61,7 @@ inline void round_avatar(auto& avatar, float size, auto kind) {
       skia::colorSetARGB(255, 112, 185, 105), skia::colorSetARGB(255, 82, 160, 225),
       skia::colorSetARGB(255, 150, 120, 225), skia::colorSetARGB(255, 80, 185, 190),
       skia::colorSetARGB(255, 220, 110, 170)};
-  return palette[std::hash<std::string_view>{}(id) % palette.size()];
+  return palette[number_of(id) % palette.size()];
 }
 
 // A proxy profile's colour, as Gajim gives each its own: the same every
@@ -96,7 +105,7 @@ inline void round_avatar(auto& avatar, float size, auto kind) {
       {skia::colorSetARGB(255, 0x5c, 0xaf, 0xfa), skia::colorSetARGB(255, 0x40, 0x8a, 0xcf)},  // blue
       {skia::colorSetARGB(255, 0xff, 0x8a, 0xac), skia::colorSetARGB(255, 0xd9, 0x55, 0x74)},  // pink
   }};
-  return pairs[std::hash<std::string_view>{}(id) % pairs.size()];
+  return pairs[number_of(id) % pairs.size()];
 }
 
 // A round avatar: the colour of `id`, and the initials of `name` in it.

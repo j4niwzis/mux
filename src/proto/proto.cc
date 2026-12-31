@@ -702,12 +702,22 @@ inline constexpr struct may_edit_t {
 } may_edit{};
 
 // Whether an address is a protocol's: asked of its state -- a default one,
-// as the protocol has to be found from the address.
+// as the protocol has to be found from the address -- or of an account's,
+// whichever protocol it is of. Asked of the variant itself, no protocol's
+// overload took it and no address was anyone's: a chat with an address typed
+// in could not be started, nor its owner invited.
 inline constexpr struct owns_address_t {
   template <class State>
   bool operator()(const State& state, std::string_view address) const {
     using defaults::owns_address;
     return owns_address(state, address);
+  }
+  template <class... States>
+  bool operator()(const spl::variant<States...>& state, std::string_view address) const {
+    return spl::visit([&](const auto& now) {
+      using defaults::owns_address;
+      return owns_address(now, address);
+    }, state);
   }
 } owns_address{};
 

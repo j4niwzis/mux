@@ -99,6 +99,15 @@ std::optional<link_t> first_id(protocol_list<Tags...>, std::string_view word) {
 // An ID as it is written -- typed, or said in a message -- read the same way.
 [[nodiscard]] inline std::optional<link_t> link_of_id(std::string_view word) { return first_id(protocols{}, word); }
 
+// An ID, or a link, as one protocol reads it: what is typed where an account
+// is chosen names what that account can reach, not another protocol's.
+[[nodiscard]] inline std::optional<link_t> link_by(const protocol_t& which, std::string_view typed) {
+  return spl::visit([&]<class Tag>(Tag) {
+    auto link = read_id_of<Tag>(typed);
+    return link ? link : read_link_of<Tag>(typed);
+  }, which);
+}
+
 // A pending join stays on the account that was selected when it was asked.
 [[nodiscard]] inline link_t on_account(const link_t& where, const account_id& by) {
   return spl::visit([&](const auto& kind) -> link_t {

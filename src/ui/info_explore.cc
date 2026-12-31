@@ -25,8 +25,7 @@ export namespace mux::ui {
 inline std::optional<std::string> room_address_for(const std::optional<account_id>& by, std::string_view query) {
   if (!by) return std::nullopt;
   if (auto room = proto::directory_room(by->speaks, query)) return room;
-  auto link = mux::logic::link_of_id(query);
-  if (!link) link = mux::logic::link_of(query);
+  const auto link = mux::logic::link_by(by->speaks, query);
   return link ? mux::logic::linked_room(*link) : std::nullopt;
 }
 struct directory_join {

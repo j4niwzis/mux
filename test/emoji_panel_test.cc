@@ -27,13 +27,18 @@ using shown_model = model::Model<shown_root, skiff::bind::NoReactions>;
 using panel_t = ui::emoji_panel_t<mux::plugins::emoji_picker::insert_emoji_into>;
 using panel_scene = decltype(scene::Scene(std::declval<panel_t>()));
 
-// Every emoji of the groups, in their order: where in the list each is.
+// The emoji in the list once, in their order: where in it each is. One that
+// is among the recent and in its group too is left out -- seen in its group,
+// it was taken for the recent's, and the list for gone back to its start.
 std::map<std::string, std::size_t> order_of(const ui::emoji_kept& kept) {
   std::map<std::string, std::size_t> out;
+  std::set<std::string> twice;
   std::size_t at = 0;
   for (const auto& group : ui::emoji_groups_of(kept, ui::emoji_search{}))
     for (const auto& item : group.items)
-      out.try_emplace(item.glyph, at++);
+      if (!out.try_emplace(item.glyph, at++).second)
+        twice.insert(item.glyph);
+  std::erase_if(out, [&](const auto& one) { return twice.contains(one.first); });
   return out;
 }
 

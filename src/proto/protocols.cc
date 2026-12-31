@@ -12,6 +12,11 @@ export import mux.proto.tags;
 export import mux.proto.kept;
 export import mux.proto;
 export import mux.proto.enabled.points;  // every protocol turned on's
+// Their links' modules, where Explore's overloads are (directory_hint,
+// directory_room): asked below, in lambdas made here, which find only what
+// this module sees. Not imported, each protocol had the default: a room's
+// address typed in was never joined, only looked up.
+import mux.proto.links;
 
 export namespace mux::proto {
 

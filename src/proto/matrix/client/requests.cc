@@ -814,9 +814,19 @@ void account<Sink>::fetch_preview(std::string url) {
       return link_facts{.site = answer.og_site_name, .title = answer.og_title, .description = answer.og_description,
                         .image = answer.og_image};
     };
-    if (auto got = perform(*api_, loom::cs::get_url_preview_authed{.url = url}))
+    // Behind what the user waits on: the server reads the page itself, seconds
+    // for each, and a chat opened on messages full of links had them hold
+    // every connection -- its history, and a message sent, waited ten seconds.
+    const auto unhurried = [&](const auto& asked) { return perform(*api_, asked, std::chrono::seconds(60), http::lane::background); };
+    auto got = unhurried(loom::cs::get_url_preview_authed{.url = url});
+    // Not that the page could not be read (a 502): asked again the old way,
+    // each such link took twice as long, to fail the same.
+    const bool unknown = !got && got.error().server && (got.error().server->status == 404 || got.error().server->status == 405);
+    if (got)
       facts = facts_of(*got);
-    else if (auto old = perform(*api_, loom::cs::get_url_preview{.url = url}))
+    else if (!unknown || !api_)
+      return;
+    else if (auto old = unhurried(loom::cs::get_url_preview{.url = url}))
       facts = facts_of(*old);
     else
       return;

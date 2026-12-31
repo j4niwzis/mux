@@ -14,8 +14,13 @@
     // supplies isolation for the client's network and decoding workers.
     await navigator.serviceWorker.register('./worker.js', {scope:'./',updateViaCache:'none'});
     await navigator.serviceWorker.ready;
+    // Waited for a little, not for good: a page reloaded past its cache
+    // (Ctrl+F5) is not given to a worker that already runs, and no change is
+    // told -- it stood at Loading until reloaded once more. A plain reload,
+    // below, is.
     if (!navigator.serviceWorker.controller) {
-      await new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange',resolve,{once:true}));
+      await Promise.race([new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange',resolve,{once:true})),
+                          new Promise(resolve => setTimeout(resolve,2000))]);
     }
     // The page isolated only once the worker serves it: reloaded for that,
     // twice at most -- a reload that came before the worker took the page

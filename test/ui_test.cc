@@ -348,7 +348,7 @@ TEST(Drawer, MenuTapQueuesAnOpenRequestInPortraitAndLandscape) {
   mux::ui::palette colours;
   for (const float width : {390.0f, 1000.0f}) {
     auto button = mux::ui::menu_button(colours);
-    scene::Scene<decltype(button)> window{std::move(button)};
+    scene::Scene window(std::move(button));
     window.layoutIfNeeded(skia::SkRect::MakeWH(width, 720.0f));
     const auto menu = said_in(window, "Menu");
     ASSERT_TRUE(menu.has_value());
@@ -424,7 +424,7 @@ TEST(Timeline, SelectedQuoteKeepsAllLinesAndWraps) {
   auto row = mux::ui::quote_row(colours, colours.accent, "Alice", *quote, std::nullopt, true);
   skia::SkFont font;
   skiff::paint::defaultFont() = &font;
-  scene::Scene<mux::ui::quote_row_t> view{std::move(row)};
+  scene::Scene view(std::move(row));
   view.layoutIfNeeded(skia::SkRect::MakeWH(200.0f, 400.0f));
   const auto texts = texts_in(view);
   const auto text = std::ranges::find_if(texts, [&](const skiff::nodes::Text* one) { return one->text() == *quote; });
@@ -920,7 +920,7 @@ TEST(Images, LateAnimationsWakeSettledImagesWithoutScrolling) {
     images.put(key, still->makeImageSnapshot());
     auto root = skiff::compose::column(skiff::compose::vbox(0.0f, {.fill = true}),
         skiff::compose::styled({.fill = true}, skiff::nodes::Image<decltype(source)>(source)));
-    scene::Scene<decltype(root)> view(std::move(root));
+    scene::Scene view(std::move(root));
     const auto viewport = skia::SkRect::MakeWH(8.0f, 8.0f);
     view.update(0.0);
     view.layoutIfNeeded(viewport);
@@ -1248,8 +1248,7 @@ TEST(Composer, ReplacementActionRemainsVisibleInNarrowPanes) {
   skiff::paint::defaultFont() = &font;
   struct clear_font { ~clear_font() { skiff::paint::defaultFont() = nullptr; } } clear;
   mux::ui::palette colours;
-  using bar_t = decltype(mux::ui::replaced_room_bar(colours));
-  scene::Scene<bar_t> view{std::in_place, mux::ui::replaced_room_bar(colours)};
+  scene::Scene view(mux::ui::replaced_room_bar(colours));
   for (float width : {240.0f, 340.0f, 720.0f}) {
     view.layoutIfNeeded(skia::SkRect::MakeWH(width, 400.0f));
     const auto button = said_in(view, "Join New Room");

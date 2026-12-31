@@ -51,7 +51,10 @@ struct panel_window {
     skiff::paint::defaultFont() = &font;
     kept.custom_emoji = false;
     order = order_of(kept);
-    tree.root().apply({.width = kWidth, .height = kHeight});
+    // Filling what the panel is laid out in, as in its popup: given a size of
+    // its own it was not held to it, all of its list in view and nothing to
+    // scroll.
+    tree.root().apply({.fill = true});
     for (int i = 0; i < 5; ++i)
       frame();
   }

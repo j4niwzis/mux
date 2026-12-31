@@ -172,9 +172,14 @@ TEST(SideColumn, ARoomAwayFromTheTopTakesItsClick) {
     side_frames side(300);
     for (int i = 0; i < 5; ++i)
       (void)side.frame();
+    // The list's top: its first room's, before it is wheeled. A room above
+    // it is under the column's head, and not to be pressed.
+    const auto unmoved = rows_of(side.tree);
+    ASSERT_FALSE(unmoved.empty());
+    const float top = unmoved.begin()->second.fBounds.fTop;
     side.wheeled(notches);
     const auto rows = rows_of(side.tree);
-    const auto shown = std::ranges::find_if(rows, [](const auto& row) { return row.second.fBounds.fTop >= 10.0f; });
+    const auto shown = std::ranges::find_if(rows, [&](const auto& row) { return row.second.fBounds.fTop >= top; });
     ASSERT_NE(shown, rows.end()) << "wheeled " << notches;
     const auto box = shown->second.fBounds;
     const auto tops = tops_of(side.tree);

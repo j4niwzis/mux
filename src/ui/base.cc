@@ -819,16 +819,20 @@ auto layer_made_by(const Needs& needs) {
 
 // The window's shape, as the program has it from its size: a phone's --
 // narrow and taller than it is wide -- shows one thing at a time and docks
-// its panels over the field, as Telegram's apps do.
+// its panels over the field, as Telegram's apps do. One as narrow as a phone
+// does whatever its height: with a keyboard over half of its screen it is
+// wider than it is tall, and the list was put beside the chat it left no
+// room for, the chat's info off the screen.
 // The layout chosen in Settings holds it to one way whatever the size:
 // portrait is a phone's, landscape side by side. Every place that asks
 // whether the window shows one thing at a time asks this, not the size.
+inline constexpr float kPhoneWidth = 480.0f;
 struct window_shape {
   float width = 0.0f, height = 0.0f;
   config::layout_t layout = config::layout::automatic{};
   // One thing at a time, the panels docked over the field.
   [[nodiscard]] bool phone() const {
-    return spl::visit(spl::overloaded{[&](config::layout::automatic) { return width < 600.0f && height > width; },
+    return spl::visit(spl::overloaded{[&](config::layout::automatic) { return width < 600.0f && (height > width || width < kPhoneWidth); },
                                       [](config::layout::portrait) { return true; },
                                       [](config::layout::landscape) { return false; }},
                       layout);
@@ -840,6 +844,14 @@ struct window_shape {
                                       [](config::layout::portrait) { return true; },
                                       [](config::layout::landscape) { return false; }},
                       layout);
+  }
+  // Whether a panel -- a chat's info, its threads -- has room beside the list
+  // and the chat, the chat left the least it is read in. Where it has none it
+  // takes the window, as a phone's: put beside them, it was past the edge,
+  // and its button seemed to do nothing.
+  [[nodiscard]] bool holds_beside(float list, float panel) const {
+    constexpr float kChatLeast = 240.0f;
+    return !this->phone() && list + kChatLeast + panel <= width;
   }
   friend bool operator==(const window_shape&, const window_shape&) = default;
 };

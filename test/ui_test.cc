@@ -728,6 +728,17 @@ TEST(Controls, MemberRowPressSendsItsId) {
   EXPECT_EQ(requests.opened, person.id);
 }
 
+TEST(Window, APhoneIsOneWithItsKeyboardUpAndAPanelHasRoomOrTheWindow) {
+  using shape = mux::ui::window_shape;
+  EXPECT_TRUE((shape{390.0f, 780.0f}.phone()));
+  EXPECT_TRUE((shape{390.0f, 380.0f}.phone()));  // a keyboard over half of it
+  EXPECT_FALSE((shape{560.0f, 400.0f}.phone()));
+  EXPECT_FALSE((shape{390.0f, 780.0f, mux::config::layout::landscape{}}.phone()));
+  EXPECT_TRUE((shape{1100.0f, 720.0f}.holds_beside(300.0f, 320.0f)));
+  EXPECT_FALSE((shape{780.0f, 390.0f}.holds_beside(300.0f, 320.0f)));
+  EXPECT_FALSE((shape{390.0f, 780.0f}.holds_beside(100.0f, 10.0f)));
+}
+
 TEST(Controls, ActionTileComputesOptionalRequestAtPressTime) {
   struct action {
     using Answer = std::optional<mux::ui::request::not_implemented>;

@@ -69,6 +69,28 @@ std::vector<std::string> words_in(auto& tree) {
   return found;
 }
 
+// Where words are shown: their own box, or the nearest around them with any
+// -- without a font loaded, a text cut short to its width has none.
+std::optional<skia::SkRect> place_of(auto& tree, std::string_view words) {
+  const auto walk = [&](this const auto& self, scene::AnyNodeRef& ref, skia::SkRect around) -> std::optional<skia::SkRect> {
+    scene::ErasedNode node(ref);
+    if (!node.fState.fVisible)
+      return std::nullopt;
+    if (!node.fState.fBounds.isEmpty())
+      around = node.fState.fBounds;
+    if (spl::visit(spl::overloaded{[&](const scene::look::words& one) { return one.text == words; }, [](const auto&) { return false; }}, node.look()))
+      return around;
+    std::optional<skia::SkRect> found;
+    node.forEachChild([&](scene::AnyNodeRef& child) {
+      if (!found)
+        found = self(child, around);
+    });
+    return found;
+  };
+  scene::AnyNodeRef root = scene::AnyNodeRef::of(tree.root());
+  return walk(root, skia::SkRect::MakeEmpty());
+}
+
 // A view and the model it is bound to, frame after frame; a press goes where
 // the pointer would, and what it asks is delivered as the program does.
 template <class View, class Model>
@@ -121,10 +143,8 @@ struct driven {
   // On the words themselves, where what holds them has no name of its own.
   template <class... Sink>
   bool press_words(std::string_view words, Sink&... sink) {
-    for (const skiff::nodes::Text* one : texts_in(tree))
-      if (one->text() == words && !one->bounds().isEmpty())
-        return this->press_at(one->bounds(), sink...);
-    return false;
+    const auto found = place_of(tree, words);
+    return found && this->press_at(*found, sink...);
   }
   [[nodiscard]] bool says(std::string_view label) { return said_in(tree, label).has_value(); }
 };
@@ -726,9 +746,12 @@ TEST(Controls, ActionTileComputesOptionalRequestAtPressTime) {
   mux::ui::palette colours;
   std::string current;
   driven tile(mux::ui::action_tile(colours, "Action", mux::ui::icon::info{}, action{&current}), model);
+  // As wide as its row gives it: alone, it has no width, and is nowhere.
+  tile.tree.root().apply({.width = 120.0f});
+  tile.frame();
   // Nothing to ask yet: a press on it asks nothing.
   ASSERT_TRUE(tile.says("Action"));
-  EXPECT_FALSE(tile.press("Action", requests));
+  (void)tile.press("Action", requests);
   EXPECT_TRUE(requests.asked.empty());
   current = "Updated action";
   ASSERT_TRUE(tile.press("Action", requests));
@@ -1101,7 +1124,7 @@ TEST(Controls, RoomEventsDropdownAsksForTheWayPicked) {
   driven field(mux::ui::event_kinds_field<mux::config::chat_choices>(colours, mux::choice_level::chat{}), model);
   // Closed, the way in effect alone; pressed, every one.
   // Opening it asks nothing: said by what is pressed next.
-  EXPECT_FALSE(field.press_words("As above", requests));
+  (void)field.press_words("As above", requests);
   EXPECT_TRUE(requests.asked.empty());
   ASSERT_TRUE(field.press_words("Custom", requests));
   EXPECT_EQ(requests.asked, (std::vector<std::size_t>{mux::ui::kEventsCustom}));

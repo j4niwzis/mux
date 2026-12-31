@@ -647,8 +647,10 @@ void app::before_frame() {
   const auto style = reads().style_of(shared.listed(), shared.chosen());
   // Text fields save as they are edited; apply when the editor closes or
   // its Apply button is pressed, so rebuilding cannot interrupt typing.
-  if (!this->page_over_chats() && !shared.managing &&
-      (!active_style || *active_style != style)) {
+  // A theme picked is not typed: put in effect as it is picked, its page
+  // still open -- a chat's or an account's theme pressed seemed to do nothing.
+  const bool editing = this->page_over_chats() || shared.managing;
+  if (!active_style || (editing ? active_style->theme != style.theme : *active_style != style)) {
     active_style = style;
     skiff::scene::forgetStyles();
     shared.rebuild_due = true;

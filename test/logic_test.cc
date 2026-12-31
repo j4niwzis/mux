@@ -15,6 +15,8 @@ import mux.logic.blurhash;
 import mux.logic.formatting;
 import mux.logic.reactions;
 import mux.plugin.typing.types;
+import mux.plugin.encryption.types;
+import mux.levels;
 import mux.plugin.threads.model;
 
 #include "gtest/gtest-macros.h"
@@ -379,4 +381,31 @@ TEST(Messages, ForwardUsesTheCurrentEditedBodyAndOriginalEventId) {
   EXPECT_EQ(plain.replacement->plain, "Plain edit");
   EXPECT_FALSE(plain.replacement->html);
   EXPECT_EQ(source.replacement->plain, "After");
+}
+
+// Whether unverified sessions are written to, as each level says it: the
+// nearest that does -- a room, its space, the account, the program.
+TEST(Encryption, UnverifiedSessionsAreWrittenToAsTheNearestLevelSays) {
+  namespace e = mux::plugins::encryption;
+  const mux::account_id me{mux::protocol::matrix{}, "@a:x.org"}, other{mux::protocol::matrix{}, "@b:x.org"};
+  const mux::conversation_id space{me, "!space:x"}, inside{me, "!inside:x"}, strict{me, "!strict:x"}, theirs{other, "!inside:x"};
+  const std::map<mux::conversation_id, mux::conversation_id> above{{inside, space}, {strict, space}};
+  mux::level_choices<e::choices> mine;
+  const auto say = [](e::key_readers_t one) { return e::choices{.readers = one}; };
+  const e::key_readers_t ask = e::key_readers::ask{}, never = e::key_readers::never{}, always = e::key_readers::always{};
+  // Said nowhere: asked.
+  EXPECT_EQ(e::chosen_for(mine, above, me), (e::chosen_readers{.otherwise = ask}));
+  mine.every.fValue.choices = say(never);
+  EXPECT_EQ(e::chosen_for(mine, above, me).otherwise, never);
+  mine.accounts.put(me.address, {say(ask)});
+  EXPECT_EQ(e::chosen_for(mine, above, me).otherwise, ask);
+  EXPECT_EQ(e::chosen_for(mine, above, other).otherwise, never);
+  mine.chats.put(space, {say(always)});
+  mine.chats.put(strict, {say(never)});
+  mine.chats.put(theirs, {});
+  const auto now = e::chosen_for(mine, above, me);
+  EXPECT_EQ(now.rooms.at(inside.id), always);
+  EXPECT_EQ(now.rooms.at(strict.id), never);
+  EXPECT_EQ(now.rooms.size(), 3u);
+  EXPECT_TRUE(e::chosen_for(mine, above, other).rooms.empty());
 }

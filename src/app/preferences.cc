@@ -42,23 +42,6 @@ class preferences_part {
     (void)k_->write();
     s_->refresh_due = true;
   }
-  void apply(const request::flip_only_verified&) {
-    s_->with_chosen_account([&](mux::config::account_t& account) {
-      auto* kept = mux::config::only_verified_in(account);
-      if (kept == nullptr)
-        return;
-      *kept = !kept->value_or(false);
-      // Shown on its page, as the account its facts hold.
-      mux::ui::change_shown<std::optional<mux::ui::account_page_facts>>(*s_->showing, [&](auto& open) {
-        if (open && open->by.address == mux::config::address_of(account))
-          open->account = account;
-      });
-      // Told to that account, running, where its client can: its sessions'
-      // keys go so from now.
-      s_->net->set_only_verified(kept_settings::id_of(account), **kept);
-      (void)k_->write();
-    });
-  }
   // Its read mentions shared with its other sessions, or sealed there: the
   // one switched, kept, shown on its page, told to it running.
   void flip_mentions(mux::config::account_t& account, std::optional<bool>& kept) {

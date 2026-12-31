@@ -400,7 +400,7 @@ void look_as_its_content(const Node&, const palette&) {}
 //   void close_account_pages()       -- back to the list of accounts
 //   void accounts_back()              -- ← on the accounts page
 //   void account_page(account_page_t) -- a page of the chosen account
-//   void flip_account_receipts(), flip_account_mentions_shared(), flip_account_mentions_sealed(), flip_only_verified(), accept_identity(who), flip_account_typing()
+//   void flip_account_receipts(), flip_account_mentions_shared(), flip_account_mentions_sealed(), accept_identity(who), flip_account_typing()
 //   a protocol's own request: sends<Request>
 //   void typing(bool)                -- the composer has text in it, or not
 //   void settings_appearance(), settings_rendering(), settings_storage()

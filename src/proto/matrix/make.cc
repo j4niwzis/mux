@@ -33,7 +33,6 @@ make_account(const kept& saved, ::mux::net::loop& loop,
                                               ((saved.user_id | std::views::transform([](char c) {
                                                   return std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_' ? c : '_';
                                                 }) | std::ranges::to<std::string>()) + ".json"),
-                              .only_verified = saved.only_verified.value_or(false),
                               .mentions_shared = saved.mentions_shared.value_or(false),
                               .mentions_sealed = saved.mentions_sealed.value_or(false),
                               .vault = &vault,

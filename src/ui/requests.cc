@@ -759,7 +759,6 @@ struct toggle_mute_of {
 struct close_account_pages {};
 struct accounts_back {};
 struct flip_account_receipts {};
-struct flip_only_verified {};
 // The chosen account's read mentions shared with its other sessions, or
 // not; sealed there, or not.
 struct flip_account_mentions_shared {};

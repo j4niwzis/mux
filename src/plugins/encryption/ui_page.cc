@@ -24,6 +24,7 @@ import skiff.widgets.button;
 import skiff.widgets.model;
 import mux.composition;
 import mux.core;
+import mux.levels;
 import mux.config;
 import mux.proto.kept;
 import mux.proto.matrix;
@@ -56,18 +57,37 @@ using facts_t = said::facts_t;
                     now->state);
 }
 
-MUX_INLINE_IN_RELEASE auto security_view(const palette& colours, const account_page_facts&) {
+// Whether encrypted messages go to sessions their owners do not vouch for,
+// at a level: Default (where there is one above), Ask, Never, Always.
+template <class Want>
+auto readers_field(const palette& colours, choice_level_t level) {
   namespace c = skiff::compose;
-  using flip = sends<::mux::ui::request::flip_only_verified>;
-  using toggle_t = toggle_for<flip>;
+  using value_t = std::optional<key_readers_t>;
+  const auto shown = [top = !has_level_above(level)](const value_t& now) {
+    return top ? value_t(now.value_or(key_readers_t{key_readers::ask{}})) : now;
+  };
+  const auto choice = [&](key_readers_t one, std::string name) {
+    return setting_button<Want>(colours, std::move(name), 64.0f, [shown, one](const value_t& now) { return shown(now) == one; },
+                                sets<value_t>{value_t(one)});
+  };
+  return SKIFF_NAMED(readers_field, c::row(setting_row(),
+      setting_label(nodes::Text("Write to unverified sessions", 14.0f, colours.text)),
+      c::visible(has_level_above(level), setting_button<Want>(colours, "Default", 64.0f,
+          [shown](const value_t& now) { return !shown(now); }, sets<value_t>{value_t()})),
+      choice(key_readers::ask{}, "Ask"), choice(key_readers::never{}, "Never"), choice(key_readers::always{}, "Always")));
+}
+
+MUX_INLINE_IN_RELEASE auto security_view(const palette& colours, const account_page_facts& of) {
+  namespace c = skiff::compose;
+  using readers = skiff::model::Field<&choices::readers>;
   return SKIFF_NAMED(security_view, c::column(c::vbox(8.0f) | c::fill_x | c::content_y,
       section_title(colours, "ENCRYPTION"),
-      c::row(c::hbox(16.0f) | c::fill_x | c::with({.height = kRowHeight, .padding = {0.0f, 20.0f, 0.0f, 20.0f}}),
-             c::styled({.grow = scene::axes::kX, .alignSelf = scene::align::kMiddle},
-                       elided(nodes::Text("Never send encrypted messages to unverified sessions", 15.0f, colours.text))),
-             c::applied<facts_t>([](const facts_t& now) { return now && config::only_verified_of(now->account); },
-                                 [](toggle_t& toggle, bool on) { toggle.setOn(on); },
-                                 c::styled({.alignSelf = scene::align::kMiddle}, toggle_t(colours.widgets, flip{})))),
+      c::styled({.margin = {0.0f, 20.0f, 0.0f, 20.0f}},
+                choices_scoped<choices>(level_place::account{std::string(config::address_of(of.account))},
+                                        c::bound<readers>(readers_field<readers>(colours, choice_level::account{})))),
+      said::note(colours, "A session its owner has not verified may not be theirs. Ask: it is left out, and you are asked whether to "
+                          "send to it too. A chat or a space can say otherwise in its settings."),
+      row_item(colours, "Ask again about people you allowed", sends<forget_allowed>{}),
       c::shown_for<facts_t>([](const facts_t& now) { return !session_line(now).empty(); },
                             c::text_for<facts_t>(session_line, nodes::Text("", 13.0f, colours.dim))),
       // Device verification, as Cinny puts it: cross-signing set up here,

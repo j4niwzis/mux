@@ -15,7 +15,9 @@ struct kept {
   std::string password;
   std::optional<std::string> homeserver;
   std::string device_name = "mux";
-  std::optional<bool> only_verified;  // room keys to verified sessions alone
+  // Room keys to verified sessions alone: read of a file from before that was
+  // chosen at levels, and said there (the encryption plugin's choices).
+  std::optional<bool> only_verified;
   // Which mentions are read, shared with the account's other sessions in
   // room account data (net.mux.mentions_read); and sealed there, under a key
   // kept in Secret Storage, or in the clear.

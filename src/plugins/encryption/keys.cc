@@ -323,15 +323,35 @@ std::optional<std::string> encrypted_account<Sink>::share_room_key(const std::st
     log(id_, "{}: its members' devices could not be fetched: {}", room, got.error().said());
     return std::nullopt;
   }
-  std::vector<crypto::recipient> readers;
+  for (int waited = 0; waited < 20 && !key_choices_; ++waited)
+    this->loop_->sleep(std::chrono::milliseconds(100));
+  namespace may = ::mux::plugins::encryption::key_readers;
+  const auto chosen = this->readers_chosen(room);
+  std::vector<crypto::recipient> readers, refused, asked;
   for (const std::string& user : *people) {
     if (!crypto_->pinned_master(user))
       if (const auto master = crypto::master_of(*got, user))
         crypto_->pin_master(user, *master);
-    auto theirs = crypto::recipients_of(*got, user, crypto_->pinned_master(user),
-                                        user == id_.address ? std::string_view(crypto_->device_id()) : std::string_view(),
-                                        crypto_->verified_keys(user), user == id_.address || how_.only_verified);
-    readers.insert(readers.end(), std::make_move_iterator(theirs.begin()), std::make_move_iterator(theirs.end()));
+    // This user's own sessions only where vouched for, whatever is chosen:
+    // one the server adds to the account gets nothing until it is verified.
+    // Someone with no identity of their own (cross-signing) can vouch for
+    // none of theirs: not asked about, there is nothing they could do.
+    const bool mine = user == id_.address, has_identity = crypto_->pinned_master(user).has_value();
+    for (crypto::listed_device& one :
+         crypto::devices_of(*got, user, crypto_->pinned_master(user), mine ? std::string_view(crypto_->device_id()) : std::string_view(),
+                            crypto_->verified_keys(user))) {
+      const bool goes = one.vouched ||
+                        (!mine && spl::visit(spl::overloaded{[](may::never) { return false; }, [](may::always) { return true; },
+                                                             [&](may::ask) { return !has_identity || this->allowed().contains(user); }},
+                                             chosen));
+      if (goes) {
+        readers.push_back(std::move(one.device));
+        continue;
+      }
+      if (!mine && spl::visit(spl::overloaded{[](may::ask) { return true; }, [](const auto&) { return false; }}, chosen))
+        asked.push_back(one.device);
+      refused.push_back(std::move(one.device));
+    }
   }
   crypto::rotation limits;
   if (const auto kept = state_.joined.find(room); kept != state_.joined.end())
@@ -340,17 +360,25 @@ std::optional<std::string> encrypted_account<Sink>::share_room_key(const std::st
   const auto now_ms =
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
   const auto plan = crypto_->outbound_for(room, readers, limits, now_ms);
-  if (plan.to_share.empty())
-    return plan.session_id;
+  this->withhold(room, plan.session_id, refused);
+  if (!asked.empty())
+    this->ask_about(room, plan, std::move(asked), *got);
+  if (!plan.to_share.empty() && !this->give_key(room, plan, plan.to_share))
+    return std::nullopt;
+  return plan.session_id;
+}
+
+template <class Sink>
+bool encrypted_account<Sink>::give_key(const std::string& room, const crypto::outbound_plan& plan, const std::vector<crypto::recipient>& to) {
   // One-time keys for the devices there is no session with yet.
   loom::cs::claim_keys claim;
-  for (const crypto::recipient& one : plan.to_share)
+  for (const crypto::recipient& one : to)
     if (!crypto_->has_session(one.curve25519))
       claim.body.one_time_keys[one.user][one.device_id] = "signed_curve25519";
   std::map<std::string, std::string> keys_by_curve;
   if (!claim.body.one_time_keys.empty())
-    if (auto claimed = perform(*api_, claim); step(claimed ? "one-time keys claimed" : "one-time keys not claimed"), claimed)
-      for (const crypto::recipient& one : plan.to_share)
+    if (auto claimed = perform(*api_, claim))
+      for (const crypto::recipient& one : to)
         if (const auto user = claimed->one_time_keys.find(one.user); user != claimed->one_time_keys.end())
           if (const auto device = user->second.find(one.device_id); device != user->second.end())
             for (const auto& [id, key] : device->second)
@@ -358,7 +386,7 @@ std::optional<std::string> encrypted_account<Sink>::share_room_key(const std::st
                 keys_by_curve.insert_or_assign(one.curve25519, std::move(*checked));
   std::map<std::string, std::map<std::string, knot::raw>> messages;
   std::vector<crypto::recipient> given;
-  for (const crypto::recipient& one : plan.to_share) {
+  for (const crypto::recipient& one : to) {
     const auto key = keys_by_curve.find(one.curve25519);
     auto sealed = crypto_->room_key_for(one, room, plan,
                                         key == keys_by_curve.end() ? std::nullopt : std::optional<std::string>(key->second));
@@ -371,19 +399,130 @@ std::optional<std::string> encrypted_account<Sink>::share_room_key(const std::st
     given.push_back(one);
   }
   if (messages.empty())
-    return plan.session_id;
-  step(std::format("sealed for {} devices", given.size()));
+    return true;
   auto sent = perform(*api_, loom::cs::send_to_device{.event_type = "m.room.encrypted",
                                                       .txn_id = this->transaction(),
                                                       .body = {.messages = std::move(messages)}});
-  step(sent ? "key sent to the devices" : "key not sent to the devices");
   if (!sent) {
     log(id_, "{}: the room's key could not be sent: {}", room, sent.error().said());
-    return std::nullopt;
+    return false;
   }
-  for (const crypto::recipient& one : given)
-    crypto_->shared(room, one);
-  return plan.session_id;
+  log(id_, "{}: its key sent to {} devices", room, given.size());
+  // Noted of the session it is of: another in its place since has yet to be
+  // given to them.
+  if (crypto_->sending_with(room) == plan.session_id)
+    for (const crypto::recipient& one : given)
+      crypto_->shared(room, one);
+  return true;
+}
+
+template <class Sink>
+std::set<std::string>& encrypted_account<Sink>::allowed() {
+  if (!allowed_) {
+    allowed_.emplace();
+    if (const auto opened = how_.vault->read_file(this->allowed_file()))
+      if (auto read = knot::try_read<std::vector<std::string>>(std::string_view(*opened)))
+        allowed_->insert(read->begin(), read->end());
+  }
+  return *allowed_;
+}
+template <class Sink>
+void encrypted_account<Sink>::keep_allowed() {
+  if (!how_.vault->write_file(this->allowed_file(), knot::to_json_string(this->allowed() | std::ranges::to<std::vector>()), true))
+    log(id_, "the people allowed on every session could not be kept in {}", this->allowed_file().string());
+}
+template <class Sink>
+void encrypted_account<Sink>::forget_allowed() {
+  this->allowed().clear();
+  asked_about_.clear();
+  this->keep_allowed();
+}
+
+template <class Sink>
+void encrypted_account<Sink>::ask_about(const std::string& room, const crypto::outbound_plan& plan, std::vector<crypto::recipient> devices,
+                                        const loom::cs::query_keys::response& got) {
+  auto& left = left_out_[room];
+  auto news = devices | std::views::filter([&](const crypto::recipient& one) {
+                return std::ranges::none_of(left, [&](const left_out& had) {
+                  return had.plan.session_id == plan.session_id && std::ranges::contains(had.devices, one);
+                });
+              }) | std::ranges::to<std::vector>();
+  if (!news.empty()) {
+    // The last few sessions of the room's: answered long after, the oldest
+    // of what was not sent stays unsent.
+    constexpr std::size_t kMostKept = 8;
+    if (left.size() >= kMostKept)
+      left.erase(left.begin());
+    left.push_back({plan, std::move(news)});
+  }
+  const auto name_of = [&](const crypto::recipient& one) -> std::string {
+    if (!got.device_keys)
+      return {};
+    const auto user = got.device_keys->find(one.user);
+    if (user == got.device_keys->end())
+      return {};
+    const auto device = user->second.find(one.device_id);
+    return device != user->second.end() && device->second.unsigned_ ? device->second.unsigned_->device_display_name.value_or("") : std::string();
+  };
+  auto unasked = devices | std::views::filter([&](const crypto::recipient& one) { return !asked_about_.contains(one.ed25519); }) |
+                 std::ranges::to<std::vector>();
+  if (unasked.empty())
+    return;
+  asked_about_.insert_range(unasked | std::views::transform(&crypto::recipient::ed25519));
+  sink_(::mux::plugins::encryption::sessions_left_out{
+      id_, room, unasked | std::views::transform([&](const crypto::recipient& one) {
+                   return ::mux::plugins::encryption::unverified_session{.user = one.user,
+                                                                         .device = one.device_id,
+                                                                         .name = name_of(one),
+                                                                         .owner_verified = crypto_->master_verified(one.user)};
+                 }) | std::ranges::to<std::vector>()});
+}
+
+template <class Sink>
+void encrypted_account<Sink>::allow_unverified(std::set<std::string> users) {
+  this->allowed().insert_range(users);
+  this->keep_allowed();
+  // What they were left out of, given to them now: each room's session as it
+  // was at the first message not sent to them.
+  this->spawn_guarded([this, users = std::move(users)] {
+    if (!api_ || !crypto_)
+      return;
+    for (auto& [room, left] : std::exchange(left_out_, {})) {
+      for (left_out& one : left) {
+        auto theirs = one.devices | std::views::filter([&](const crypto::recipient& each) { return users.contains(each.user); }) |
+                      std::ranges::to<std::vector>();
+        std::erase_if(one.devices, [&](const crypto::recipient& each) { return users.contains(each.user); });
+        if (!theirs.empty() && !this->give_key(room, one.plan, theirs))
+          one.devices.append_range(theirs);
+      }
+      std::erase_if(left, [](const left_out& one) { return one.devices.empty(); });
+      if (!left.empty())
+        left_out_[room].append_range(std::move(left));
+    }
+  });
+}
+
+template <class Sink>
+void encrypted_account<Sink>::withhold(const std::string& room, const std::string& session, const std::vector<crypto::recipient>& from) {
+  using withheld = loom::ev::m_room_key_withheld_content_t;
+  const std::string said = knot::to_json_string(withheld{.algorithm = withheld::algorithm_values::m_megolm_v1_aes_sha2{},
+                                                         .room_id = room,
+                                                         .session_id = session,
+                                                         .sender_key = crypto_->curve25519(),
+                                                         .code = withheld::code_values::m_unverified{},
+                                                         .reason = "This session is not verified by its owner."});
+  std::map<std::string, std::map<std::string, knot::raw>> messages;
+  for (const crypto::recipient& one : from)
+    if (withheld_from_.emplace(session, one.ed25519).second)
+      messages[one.user][one.device_id] = knot::raw{said};
+  if (messages.empty())
+    return;
+  // Beside the message, which does not wait for it.
+  this->spawn_guarded([this, messages = std::move(messages)]() mutable {
+    if (api_ && !perform(*api_, loom::cs::send_to_device{.event_type = "m.room_key.withheld", .txn_id = this->transaction(),
+                                                         .body = {.messages = std::move(messages)}}))
+      log(id_, "sessions left out could not be told why");
+  });
 }
 
 // A room key offered: the sender's devices asked of the server, and the key

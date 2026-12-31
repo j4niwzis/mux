@@ -193,6 +193,12 @@ class encrypted_account : public account<Sink> {
   // Read mentions shared with this account's other sessions -- room account
   // data, net.mux.mentions_read -- sealed or in the clear, as set.
   void set_mentions_sharing(bool shared, bool sealed);
+  // Whom its chats' keys may go to, as the program's levels say.
+  void set_key_choices(::mux::plugins::encryption::chosen_readers chosen) { key_choices_ = std::move(chosen); }
+  // People to write to on every session of theirs from now on, and what
+  // their sessions were left out of given to them; and all of them forgotten.
+  void allow_unverified(std::set<std::string> users);
+  void forget_allowed();
   // A room's mentions seen here: shared where some are news to the server.
   void share_marks_seen(std::string room, std::vector<std::string> seen);
   // A person's reset identity accepted: Element's "Withdraw verification".
@@ -502,6 +508,41 @@ class encrypted_account : public account<Sink> {
   // A room key offered: taken only from a device the sender's device list
   // has, signed by itself; marked unverified unless cross-signed.
   void vet_room_key(const crypto::room_key_offer& offer, int tries = 0);
+  // Whom its chats' keys may go to beside sessions their owners vouch for.
+  // Not told yet, right after the start: waited for a little
+  // (share_room_key), then taken as never.
+  std::optional<::mux::plugins::encryption::chosen_readers> key_choices_;
+  [[nodiscard]] ::mux::plugins::encryption::key_readers_t readers_chosen(std::string_view room) const {
+    if (!key_choices_)
+      return ::mux::plugins::encryption::key_readers::never{};
+    const auto said = key_choices_->rooms.find(room);
+    return said == key_choices_->rooms.end() ? key_choices_->otherwise : said->second;
+  }
+  // The people the user said to write to on every session of theirs, kept
+  // beside the account.
+  std::optional<std::set<std::string>> allowed_;
+  [[nodiscard]] std::filesystem::path allowed_file() const { return std::filesystem::path(this->kept_file()).concat(".unverified-allowed"); }
+  [[nodiscard]] std::set<std::string>& allowed();
+  void keep_allowed();
+  // Sessions left out of messages sent this run, asked about: with the
+  // room's session as it was at the first message each was left out of --
+  // what gives them that message too, once the user says so.
+  struct left_out {
+    crypto::outbound_plan plan;
+    std::vector<crypto::recipient> devices;
+  };
+  std::map<std::string, std::vector<left_out>> left_out_;
+  std::set<std::string> asked_about_;  // ed25519 keys: once a run
+  void ask_about(const std::string& room, const crypto::outbound_plan& plan, std::vector<crypto::recipient> devices,
+                 const loom::cs::query_keys::response& got);
+  // Each left out told why (m.room_key.withheld), once for a session of the
+  // room's: else its owner waits for the message for good.
+  void withhold(const std::string& room, const std::string& session, const std::vector<crypto::recipient>& from);
+  std::set<std::pair<std::string, std::string>> withheld_from_;  // the session, the device's ed25519 key
+  // A room's session, as a plan has it, given to devices, over Olm; those
+  // there is no session with, and no key to begin one, go without. Whether
+  // it was sent.
+  bool give_key(const std::string& room, const crypto::outbound_plan& plan, const std::vector<crypto::recipient>& to);
   // The people a room's key goes to: who is in it, and -- but where its
   // history is only for those who had joined -- who is invited, who will
   // read what was said before they came in. None where they could not be

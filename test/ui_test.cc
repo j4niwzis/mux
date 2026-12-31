@@ -297,7 +297,6 @@ struct stub {
   template <class Request>
   void ask_for(Request) {}
   void flip_account_receipts() {}
-  void flip_only_verified() {}
   void flip_account_mentions_shared() {}
   void flip_account_mentions_sealed() {}
   void accept_identity(mux::conversation_id) {}

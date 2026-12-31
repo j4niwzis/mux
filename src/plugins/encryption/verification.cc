@@ -89,6 +89,7 @@ void encrypted_account<Sink>::start_crypto() {
   sink_(change::protocol_state_changed{
       id_, protocol_state_t{proto::matrix::state{.online = true, .device_id = std::string(crypto_->device_id()),
                                                  .ed25519 = std::string(crypto_->ed25519())}}});
+  sink_(::mux::plugins::encryption::key_choices_wanted{id_});
   this->upload_keys(0);
   this->check_own_sessions();
 }
@@ -476,7 +477,9 @@ void encrypted_account<Sink>::mend_session(const std::string& user, const std::s
   auto got = this->keys_of(user);
   if (!got)
     return;
-  const auto theirs = crypto::recipients_of(*got, user, crypto_->pinned_master(user), std::string_view(), crypto_->verified_keys(user));
+  // Whoever vouches for it: it goes on sending here, and may be given keys.
+  const auto theirs = crypto::devices_of(*got, user, crypto_->pinned_master(user), std::string_view(), crypto_->verified_keys(user)) |
+                      std::views::transform(&crypto::listed_device::device) | std::ranges::to<std::vector>();
   const auto device = std::ranges::find(theirs, curve25519, &crypto::recipient::curve25519);
   if (device == theirs.end())
     return;  // not a device of theirs that passes the checks: nothing sent to it

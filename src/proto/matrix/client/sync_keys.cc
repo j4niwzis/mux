@@ -108,10 +108,3 @@ void account<Sink>::load_encrypted() {
 }
 
 }  // namespace mux::proto::matrix::client
-
-namespace mux::proto::matrix::client {
-template <class Sink>
-void account<Sink>::set_only_verified(bool on) {
-  how_.only_verified = on;
-}
-}  // namespace mux::proto::matrix::client

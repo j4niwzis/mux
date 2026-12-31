@@ -22,8 +22,10 @@ import skiff.nodes.box;
 import skiff.nodes.flow;
 import skiff.nodes.text;
 import mux.core;
+import mux.levels;
 import mux.ui.base;
 import mux.plugin.encryption.types;
+import mux.plugin.encryption.changes;
 
 export namespace mux::plugins::encryption {
 
@@ -120,7 +122,59 @@ auto make_content(const Needs& needs, const verification_view& view) {
   return verification_box_of(*needs.colours, view);
 }
 
-// Its dialog, among the window's (mux.ui:window).
-constexpr type_tag<verification_box> extend(contract::window_dialogs, type_tag<feature>) { return {}; }
+// Sessions left out of what was just written: whose they are, and what
+// sending to them means.
+[[nodiscard]] inline std::string left_out_line(const unverified_session& one) {
+  return std::format("{} — {}{}", one.user, one.name.empty() ? one.device : std::format("{} ({})", one.name, one.device),
+                     one.owner_verified ? ". You verified this person: ask them, elsewhere, whether this session is theirs." : "");
+}
+[[nodiscard]] inline std::string left_out_lines(const unverified_ask& ask) {
+  constexpr std::size_t kNamed = 6;
+  std::string out = ask.sessions | std::views::take(kNamed) | std::views::transform(left_out_line) | std::views::join_with('\n') |
+                    std::ranges::to<std::string>();
+  if (ask.sessions.size() > kNamed)
+    out += std::format("\nand {} more", ask.sessions.size() - kNamed);
+  return out;
+}
+MUX_INLINE_IN_RELEASE auto left_out_box_of(const palette& colours, const unverified_ask& ask) {
+  return SKIFF_NAMED(left_out_box_of, skiff::compose::column(
+      skiff::compose::vbox(10.0f) | skiff::compose::fill_x | skiff::compose::content_y | skiff::compose::with({.padding = {20.0f, 22.0f, 20.0f, 22.0f}}),
+      verification_line("Not sent to unverified sessions", 17.0f, colours.text, true),
+      verification_line(left_out_lines(ask), 14.0f, colours.text),
+      verification_line("Their owners have not confirmed them, so someone else might be reading there. These sessions cannot read what you "
+                        "just wrote. If you send it to them too, these people get what you write on every session of theirs from now on.",
+                        14.0f, colours.dim),
+      verification_answer(true, 180.0f, primary(button_for<sends<allow_unverified>>(colours.widgets, "Send to them too", {}))),
+      verification_answer(true, 180.0f, button_for<sends<::mux::ui::request::close_shown<unverified_ask>>>(colours.widgets, "Not now", {}))));
+}
+using left_out_box = decltype(left_out_box_of(std::declval<const palette&>(), std::declval<const unverified_ask&>()));
+inline dialog_look content_look(std::type_identity<unverified_ask>) { return {.size = dialog_size::fitting{440.0f}}; }
+template <class Needs>
+auto make_content(const Needs& needs, const unverified_ask& ask) {
+  return left_out_box_of(*needs.colours, ask);
+}
+
+// Its row among a level's choices (contract::choice_rows): the program's,
+// and a Matrix chat's or space's; an account's is on its Encryption page.
+template <class Place>
+constexpr bool keyed_place = false;
+template <>
+inline constexpr bool keyed_place<level_place::every> = true;
+template <>
+inline constexpr bool keyed_place<level_place::chat_in<::mux::protocol::matrix>> = true;
+template <class Place>
+auto extend(contract::choice_rows, type_tag<feature>, const auto&, const Place&) {
+  return nothing_shown();
+}
+template <class Place>
+  requires(keyed_place<Place>)
+auto extend(contract::choice_rows, type_tag<feature>, const auto& colours, const Place& place) {
+  using readers = skiff::model::Field<&choices::readers>;
+  return choices_scoped<choices>(place, skiff::compose::bound<readers>(page_detail::readers_field<readers>(colours, level_of(place))));
+}
+
+// Its dialogs, among the window's (mux.ui:window).
+constexpr type_tag<verification_box> extend(contract::window_dialogs, type_tag<feature>, type_tag<verification_view>) { return {}; }
+constexpr type_tag<left_out_box> extend(contract::window_dialogs, type_tag<feature>, type_tag<unverified_ask>) { return {}; }
 
 }  // namespace mux::plugins::encryption

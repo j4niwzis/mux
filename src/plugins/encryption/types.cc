@@ -6,9 +6,13 @@
 export module mux.plugin.encryption.types;
 
 import std;
+import knot;
+import splice;
 import mux.core;
 import mux.composition;
+import mux.levels;
 import mux.proto;
+import mux.plugin.encryption.changes;
 
 export namespace mux::plugins::encryption {
 // Asked of the program by a person's card: emoji verification with them
@@ -24,6 +28,93 @@ struct accept_identity {
 struct feature {
   static constexpr std::string_view name = "encryption";
 };
+
+// Whether what is written in an encrypted chat goes to sessions their owners
+// do not vouch for: asked each time one is met -- not sent to it until the
+// user says so, for its owner, from then on -- never, or always.
+namespace key_readers {
+struct ask {
+  static constexpr std::string_view json_value = "ask";
+  friend bool operator==(ask, ask) = default;
+};
+struct never {
+  static constexpr std::string_view json_value = "never";
+  friend bool operator==(never, never) = default;
+};
+struct always {
+  static constexpr std::string_view json_value = "always";
+  friend bool operator==(always, always) = default;
+};
+}  // namespace key_readers
+using key_readers_t = spl::variant<key_readers::ask, key_readers::never, key_readers::always>;
+// Its choice at each level (mux.levels) -- the program's, an account's, a
+// space's, a chat's: unsaid, as the level over it says; said nowhere, asked.
+struct choices {
+  std::optional<key_readers_t> readers;
+  friend bool operator==(const choices&, const choices&) = default;
+  friend consteval auto json_schema(knot::type<choices>) { return knot::schema<choices>(); }
+};
+[[nodiscard]] inline choices filled_from(choices below, const choices& above) {
+  if (!below.readers)
+    below.readers = above.readers;
+  return below;
+}
+consteval bool provides(contract::settings_kept, type_tag<feature>) { return true; }
+constexpr type_tag<level_choices<choices>> settings_type(contract::settings_kept, type_tag<feature>) { return {}; }
+consteval bool provides(contract::choice_rows, type_tag<feature>) { return true; }
+// What an account is told of them: each room's that says, itself or by its
+// space, and the rest's.
+struct chosen_readers {
+  key_readers_t otherwise;
+  std::map<std::string, key_readers_t, std::less<>> rooms;
+  friend bool operator==(const chosen_readers&, const chosen_readers&) = default;
+};
+[[nodiscard]] inline chosen_readers chosen_for(const level_choices<choices>& mine, const std::map<conversation_id, conversation_id>& space_above,
+                                               const account_id& by) {
+  chosen_readers out;
+  if (const auto* account = mine.accounts.find(by.address); account && account->choices.readers)
+    out.otherwise = *account->choices.readers;
+  else if (mine.every.fValue.choices.readers)
+    out.otherwise = *mine.every.fValue.choices.readers;
+  const auto own = [&](const conversation_id& at) -> std::optional<key_readers_t> {
+    const auto* said = mine.chats.find(at);
+    return said ? said->choices.readers : std::nullopt;
+  };
+  // A chat's own, else the nearest space's over it that says.
+  const auto said_for = [&](conversation_id at) -> std::optional<key_readers_t> {
+    for (int steps = 0; steps < 17; ++steps) {
+      if (const auto said = own(at))
+        return said;
+      const auto up = space_above.find(at);
+      if (up == space_above.end())
+        return std::nullopt;
+      at = up->second;
+    }
+    return std::nullopt;
+  };
+  const auto add = [&](const conversation_id& room) {
+    if (room.account == by)
+      if (const auto said = said_for(room))
+        out.rooms.insert_or_assign(room.id, *said);
+  };
+  for (const conversation_id& room : mine.chats.keys())
+    add(room);
+  if (!out.rooms.empty())
+    for (const conversation_id& room : space_above | std::views::keys)
+      add(room);
+  return out;
+}
+
+// Sessions left out of what was written, asked about: the button sends it to
+// them, and their owners are written to on all their sessions from then on.
+struct unverified_ask {
+  account_id by;
+  std::vector<unverified_session> sessions;
+  friend bool operator==(const unverified_ask&, const unverified_ask&) = default;
+};
+struct allow_unverified {};
+// Those allowed so, forgotten: asked about again.
+struct forget_allowed {};
 // Its parts of a person's card: Verify and Withdraw verification after
 // Message, their sessions at its end (its UI_TOP layer).
 consteval bool provides(contract::person_card_parts, type_tag<feature>) { return true; }
@@ -48,7 +139,7 @@ struct verify_match {};
 struct verify_mismatch {};
 
 consteval bool provides(contract::window_dialogs, type_tag<feature>) { return true; }
-constexpr type_tag<verification_view> facts_type(contract::window_dialogs, type_tag<feature>) { return {}; }
+constexpr composition::page_list<verification_view, unverified_ask> facts_types(contract::window_dialogs, type_tag<feature>) { return {}; }
 consteval bool provides(contract::program_parts, type_tag<feature>) { return true; }
 // Asked from its page, for the account whose pages are open: cross-signing
 // set up, or brought back with the recovery key; the identity reset;

@@ -546,18 +546,6 @@ struct network {
       a.set_mentions_sharing(shared, sealed);
     });
   }
-  // Room keys to verified sessions only, or not: told to the account.
-  void set_only_verified(const mux::account_id& by, bool on) {
-    loop.post([this, by, on] {
-      for (auto& one : accounts)
-        spl::visit(
-            [&](auto& account) {
-              if (account->id() == by)
-                ask_if_able([&](auto& a) -> decltype(void(a.set_only_verified(on))) { a.set_only_verified(on); }, *account);
-            },
-            one.account);
-    });
-  }
   // A person's sessions, each verified or not, asked for.
   void ask_devices(const mux::account_id& by, std::string user) {
     loop.post([this, by, user = std::move(user)] {

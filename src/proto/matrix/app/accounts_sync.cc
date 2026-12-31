@@ -91,7 +91,6 @@ template void account<mux::app::post_change>::save_encrypted();
 template std::optional<typename account<mux::app::post_change>::since_t> account<mux::app::post_change>::encrypted_by(std::string_view room, std::optional<since_t> seen);
 template std::filesystem::path account<mux::app::post_change>::encrypted_rooms_file() const;
 template void account<mux::app::post_change>::load_encrypted();
-template void account<mux::app::post_change>::set_only_verified(bool on);
 }  // namespace mux::proto::matrix::client
 
 #if defined(MUX_SPLIT_ACCOUNTS)
